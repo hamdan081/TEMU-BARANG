@@ -1,12 +1,30 @@
 /**
- * Week 10 — Layanan lokasi perangkat TemuBarang.
- * Menggunakan expo-location dengan akurasi Balanced dan reverse geocoding
- * hanya saat diminta pengguna agar penggunaan GPS dan baterai tetap efisien.
+ * Week 10/11 — Layanan lokasi perangkat TemuBarang.
+ * Menggunakan expo-location dengan akurasi Balanced, reverse geocoding dengan
+ * caching & pemanggilan on-demand agar hemat kuota dan baterai.
  */
 import * as Location from 'expo-location';
-import { formatGeocodedAddress } from '../utils/locationMath';
+import {
+  createReverseGeocodeCache,
+  formatGeocodedAddress,
+  normalizeBatteryOptimizationConfig,
+} from '../utils/locationMath';
 
 export { formatGeocodedAddress };
+
+const reverseGeocodeCache = createReverseGeocodeCache({
+  ttlMs: 15 * 60 * 1000, // 15 menit
+  maxEntries: 50,
+  precision: 4, // ~11m kuantisasi koordinat agar jitter GPS tetap mengenai cache
+});
+
+export function getReverseGeocodeCacheStats() {
+  return reverseGeocodeCache.stats();
+}
+
+export function clearReverseGeocodeCache() {
+  reverseGeocodeCache.clear();
+}
 
 /**
  * Memeriksa apakah layanan GPS / Location Services aktif pada perangkat.
@@ -59,46 +77,38 @@ export async function getGPSCoordinates(options = {}) {
 }
 
 /**
- * Week 10 Task 03: Reverse Geocoding mandiri untuk koordinat latitude dan longitude.
- * Mengubah koordinat numerik menjadi alamat yang dapat dibaca manusia.
+ * Week 10/11 Task 03: Reverse Geocoding mandiri dengan caching koordinat terkuantisasi
+ * dan deduplikasi request untuk menghemat kuota geocoder dan daya baterai.
  */
-export async function reverseGeocodeCoordinates(coords) {
-  if (!coords || !Number.isFinite(Number(coords.latitude)) || !Number.isFinite(Number(coords.longitude))) {
-    return {
-      success: false,
-      latitude: null,
-      longitude: null,
-      address: '',
-      place: null,
-      warning: 'Koordinat tidak valid untuk proses reverse geocoding.',
-    };
-  }
-
-  const latitude = Number(coords.latitude);
-  const longitude = Number(coords.longitude);
-
-  try {
-    const results = await Location.reverseGeocodeAsync({ latitude, longitude });
-    const place = results?.[0] || null;
-    const address = formatGeocodedAddress(place);
-    return {
-      success: Boolean(address),
-      latitude,
-      longitude,
-      address,
-      place,
-      warning: address ? '' : 'Alamat tidak ditemukan untuk koordinat tersebut.',
-    };
-  } catch (error) {
-    return {
-      success: false,
-      latitude,
-      longitude,
-      address: '',
-      place: null,
-      warning: error?.message || 'Layanan geocoding tidak dapat memuat alamat untuk titik ini.',
-    };
-  }
+export async function reverseGeocodeCoordinates(coords, options = {}) {
+  return reverseGeocodeCache.resolve(
+    coords,
+    async ({ latitude, longitude }) => {
+      try {
+        const results = await Location.reverseGeocodeAsync({ latitude, longitude });
+        const place = results?.[0] || null;
+        const address = formatGeocodedAddress(place);
+        return {
+          success: Boolean(address),
+          latitude,
+          longitude,
+          address,
+          place,
+          warning: address ? '' : 'Alamat tidak ditemukan untuk koordinat tersebut.',
+        };
+      } catch (error) {
+        return {
+          success: false,
+          latitude,
+          longitude,
+          address: '',
+          place: null,
+          warning: error?.message || 'Layanan geocoding tidak dapat memuat alamat untuk titik ini.',
+        };
+      }
+    },
+    options
+  );
 }
 
 /**
@@ -125,13 +135,18 @@ export function getLocationAccuracyBalanced() {
 }
 
 /**
- * Konfigurasi standar Location Battery Optimization (Materi Pendukung Week 10)
+ * Konfigurasi standar Location Battery Optimization (Week 11):
+ * - Accuracy: Balanced
+ * - timeInterval: minimal 4-10 detik (default 10 detik)
+ * - distanceInterval: minimal 10-25 meter (default 25 meter)
+ * - accuracyThreshold: filter sampel GPS > 100m
  */
-export function getBatteryOptimizationConfig() {
+export function getBatteryOptimizationConfig(overrides = {}) {
+  const normalized = normalizeBatteryOptimizationConfig(overrides);
   return {
     accuracy: Location.Accuracy.Balanced,
-    timeInterval: 10000, // 10 detik
-    distanceInterval: 25, // 25 meter
-    accuracyThreshold: 100, // filter sampel > 100m
+    timeInterval: normalized.timeInterval,
+    distanceInterval: normalized.distanceInterval,
+    accuracyThreshold: normalized.accuracyThreshold,
   };
 }
