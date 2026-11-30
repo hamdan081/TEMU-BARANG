@@ -169,8 +169,14 @@ function joinUniqueAddressParts(parts) {
 
 export function formatGeocodedAddress(place) {
   if (!place) return '';
+  const rawName = typeof place.name === 'string' ? place.name.trim() : '';
+  const isPlusCode = /^[A-Z0-9]{4}\+[A-Z0-9]{2,}/i.test(rawName);
+  const streetLine =
+    [place.street, place.streetNumber].filter(Boolean).join(' ') ||
+    (rawName && !isPlusCode ? rawName : '');
+
   return joinUniqueAddressParts([
-    [place.street, place.streetNumber].filter(Boolean).join(' '),
+    streetLine,
     place.district,
     place.subregion,
     place.city,
@@ -181,7 +187,176 @@ export function formatGeocodedAddress(place) {
 }
 
 /**
- * Week 10 Task 03: Geofence transition detection dengan Hysteresis buffer.
+ * Week 11 Task 03: Kunci cache reverse geocoding terkuantisasi untuk menghemat kuota & baterai.
+ * Presisi default 4 desimal (~11 meter) menyerap jitter GPS ringan pada titik yang sama.
+ */
+export function getReverseGeocodeCacheKey(coords, precision = 4) {
+  if (!hasValidCoordinates(coords)) return null;
+  const digits = Number.isInteger(precision) && precision >= 0 && precision <= 6 ? precision : 4;
+  const normalizeZero = val => (Object.is(val, -0) || Math.abs(val) < 1e-12 ? 0 : val);
+  const lat = normalizeZero(Number(Number(coords.latitude).toFixed(digits)));
+  const lng = normalizeZero(Number(Number(coords.longitude).toFixed(digits)));
+  return `${lat.toFixed(digits)},${lng.toFixed(digits)}`;
+}
+
+/**
+ * Week 11 Task 03: Cache LRU + TTL untuk Reverse Geocoding beserta deduplikasi request bersamaan.
+ */
+export function createReverseGeocodeCache({
+  ttlMs = 15 * 60 * 1000,
+  maxEntries = 50,
+  precision = 4,
+  now = () => Date.now(),
+} = {}) {
+  const entries = new Map();
+  const inFlight = new Map();
+  let hits = 0;
+  let misses = 0;
+
+  const get = coords => {
+    const key = getReverseGeocodeCacheKey(coords, precision);
+    if (!key) return null;
+    const item = entries.get(key);
+    if (!item) {
+      misses += 1;
+      return null;
+    }
+    if (now() - item.cachedAt > ttlMs) {
+      entries.delete(key);
+      misses += 1;
+      return null;
+    }
+    entries.delete(key);
+    entries.set(key, item);
+    hits += 1;
+    return {
+      ...item.value,
+      fromCache: true,
+      cacheKey: key,
+    };
+  };
+
+  const set = (coords, value) => {
+    const key = getReverseGeocodeCacheKey(coords, precision);
+    if (!key || !value || !value.success || !value.address) return false;
+    if (entries.has(key)) {
+      entries.delete(key);
+    } else if (entries.size >= maxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey !== undefined) entries.delete(oldestKey);
+    }
+    entries.set(key, {
+      value: { ...value },
+      cachedAt: now(),
+    });
+    return true;
+  };
+
+  const resolve = async (coords, fetcher, options = {}) => {
+    if (!hasValidCoordinates(coords)) {
+      return {
+        success: false,
+        latitude: null,
+        longitude: null,
+        address: '',
+        place: null,
+        warning: 'Koordinat tidak valid untuk proses reverse geocoding.',
+        fromCache: false,
+        cacheKey: null,
+      };
+    }
+
+    const key = getReverseGeocodeCacheKey(coords, precision);
+    const forceRefresh = Boolean(options?.forceRefresh);
+
+    if (!forceRefresh) {
+      const cached = get(coords);
+      if (cached) return cached;
+      if (inFlight.has(key)) {
+        const shared = await inFlight.get(key);
+        return {
+          ...shared,
+          fromCache: Boolean(shared?.success && shared?.address),
+          cacheKey: key,
+        };
+      }
+    }
+
+    const latitude = Number(coords.latitude);
+    const longitude = Number(coords.longitude);
+    const pending = (async () => {
+      try {
+        const result = await fetcher({ latitude, longitude });
+        const normalized = {
+          success: Boolean(result?.success && result?.address),
+          latitude,
+          longitude,
+          address: result?.address || '',
+          place: result?.place || null,
+          warning: result?.warning || '',
+          fromCache: false,
+          cacheKey: key,
+        };
+        if (normalized.success) {
+          set({ latitude, longitude }, normalized);
+        }
+        return normalized;
+      } finally {
+        inFlight.delete(key);
+      }
+    })();
+
+    inFlight.set(key, pending);
+    return pending;
+  };
+
+  const clear = () => {
+    entries.clear();
+    inFlight.clear();
+    hits = 0;
+    misses = 0;
+  };
+
+  const stats = () => ({
+    size: entries.size,
+    maxEntries,
+    ttlMs,
+    precision,
+    hits,
+    misses,
+    inFlightCount: inFlight.size,
+  });
+
+  return { get, set, resolve, clear, stats };
+}
+
+/**
+ * Week 11 Task 03: Nilai default pusat area kampus dan pilihan radius (150m, 300m, 500m).
+ */
+export const DEFAULT_CAMPUS_GEOFENCE = {
+  id: 'kampus-default',
+  name: 'Kampus Utama (Default)',
+  description: 'Titik pusat default area pantauan kampus (-7.9467, 112.6156)',
+  latitude: -7.9467,
+  longitude: 112.6156,
+  defaultRadius: 300,
+  address: 'Area Kampus Utama, Lowokwaru, Kota Malang, Jawa Timur',
+};
+
+export const GEOFENCE_RADIUS_OPTIONS = [150, 300, 500];
+
+/**
+ * Ambang batas Hysteresis standar (8-20 meter) sesuai spesifikasi Week 11
+ * untuk mencegah false alarm akibat drift sinyal GPS di perbatasan radius.
+ */
+export function getDefaultHysteresisMeters(radius = 300) {
+  const rad = Number(radius);
+  if (!Number.isFinite(rad) || rad <= 0) return 8;
+  return Math.max(8, Math.min(20, Math.round(rad * 0.08)));
+}
+
+/**
+ * Week 10/11 Task 03: Geofence transition detection dengan Hysteresis buffer (8-20m).
  * Hysteresis mencegah bouncing/flapping notifikasi akibat GPS jitter di perbatasan radius.
  */
 export function calculateGeofenceTransition({
@@ -204,8 +379,8 @@ export function calculateGeofenceTransition({
   const rad = Number(radius);
   const distance = haversineDistanceMeters(currentLocation, center);
   const buffer = Number.isFinite(hysteresis)
-    ? Number(hysteresis)
-    : Math.max(10, Math.min(25, rad * 0.1));
+    ? Math.max(0, Number(hysteresis))
+    : getDefaultHysteresisMeters(rad);
 
   if (wasInside === null) {
     const initialInside = distance <= rad;
@@ -238,9 +413,10 @@ export function calculateGeofenceTransition({
 }
 
 /**
- * Preset Area Pantauan Kampus untuk TemuBarang (Week 10 Context)
+ * Preset Area Pantauan Kampus untuk TemuBarang (Week 11 Context)
  */
 export const CAMPUS_PRESETS = [
+  DEFAULT_CAMPUS_GEOFENCE,
   {
     id: 'rektorat',
     name: 'Rektorat & Kampus Pusat',
@@ -248,6 +424,7 @@ export const CAMPUS_PRESETS = [
     latitude: -7.9666,
     longitude: 112.6326,
     defaultRadius: 300,
+    address: 'Jl. Veteran / Kampus Pusat, Kota Malang, Jawa Timur',
   },
   {
     id: 'perpus',
@@ -256,6 +433,7 @@ export const CAMPUS_PRESETS = [
     latitude: -7.9655,
     longitude: 112.6311,
     defaultRadius: 150,
+    address: 'Perpustakaan Pusat, Kota Malang, Jawa Timur',
   },
   {
     id: 'filkom',
@@ -264,6 +442,7 @@ export const CAMPUS_PRESETS = [
     latitude: -7.9648,
     longitude: 112.6335,
     defaultRadius: 150,
+    address: 'Gedung Informatika & Lab Komputer, Kota Malang, Jawa Timur',
   },
   {
     id: 'gkb',
@@ -272,8 +451,63 @@ export const CAMPUS_PRESETS = [
     latitude: -7.9675,
     longitude: 112.6340,
     defaultRadius: 300,
+    address: 'Gedung Kuliah Bersama (GKB), Kota Malang, Jawa Timur',
   },
 ];
+
+/**
+ * Validasi dan normalisasi preferensi geofence dari AsyncStorage.
+ */
+export function parseGeofenceSettings(raw, defaults = DEFAULT_CAMPUS_GEOFENCE) {
+  const fallbackCenter = {
+    latitude: Number(defaults.latitude),
+    longitude: Number(defaults.longitude),
+  };
+  const fallbackRadius = GEOFENCE_RADIUS_OPTIONS.includes(Number(defaults.defaultRadius))
+    ? Number(defaults.defaultRadius)
+    : 300;
+  const fallback = {
+    center: fallbackCenter,
+    radius: fallbackRadius,
+    name: defaults.name || 'Kampus Utama (Default)',
+    centerAddress: defaults.address || '',
+  };
+
+  if (!raw) return fallback;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object') return fallback;
+
+    const hasSavedCenter = hasValidCoordinates(parsed.center);
+    const center = hasSavedCenter
+      ? { latitude: Number(parsed.center.latitude), longitude: Number(parsed.center.longitude) }
+      : fallback.center;
+    const parsedRadius = Number(parsed.radius);
+    const radius = GEOFENCE_RADIUS_OPTIONS.includes(parsedRadius) ? parsedRadius : fallback.radius;
+    const name = typeof parsed.name === 'string' && parsed.name.trim()
+      ? parsed.name.trim()
+      : fallback.name;
+
+    const matchesDefaultCenter =
+      Math.abs(center.latitude - fallbackCenter.latitude) < 1e-6 &&
+      Math.abs(center.longitude - fallbackCenter.longitude) < 1e-6;
+
+    const centerAddress =
+      typeof parsed.centerAddress === 'string' && parsed.centerAddress.trim()
+        ? parsed.centerAddress.trim()
+        : matchesDefaultCenter
+        ? fallback.centerAddress
+        : '';
+
+    return { center, radius, name, centerAddress };
+  } catch {
+    return fallback;
+  }
+}
+
+export function serializeGeofenceSettings(settings) {
+  return JSON.stringify(parseGeofenceSettings(settings));
+}
 
 /**
  * Format string log peristiwa geofence untuk ditampilkan di UI
@@ -293,16 +527,52 @@ export function formatGeofenceEventLog(event, timestamp = Date.now()) {
   return `Status Diperbarui • ${timeStr}`;
 }
 
+export const BATTERY_OPTIMIZATION_BOUNDS = {
+  minTimeIntervalMs: 4000,
+  maxTimeIntervalMs: 10000,
+  defaultTimeIntervalMs: 10000,
+  minDistanceIntervalMeters: 10,
+  maxDistanceIntervalMeters: 25,
+  defaultDistanceIntervalMeters: 25,
+  defaultAccuracyThresholdMeters: 100,
+  hysteresisMinMeters: 8,
+  hysteresisMaxMeters: 20,
+};
+
+export function normalizeBatteryOptimizationConfig(overrides = {}) {
+  const rawTime = Number(overrides.timeInterval);
+  const timeInterval = Number.isFinite(rawTime)
+    ? Math.max(BATTERY_OPTIMIZATION_BOUNDS.minTimeIntervalMs, rawTime)
+    : BATTERY_OPTIMIZATION_BOUNDS.defaultTimeIntervalMs;
+
+  const rawDist = Number(overrides.distanceInterval);
+  const distanceInterval = Number.isFinite(rawDist)
+    ? Math.max(BATTERY_OPTIMIZATION_BOUNDS.minDistanceIntervalMeters, rawDist)
+    : BATTERY_OPTIMIZATION_BOUNDS.defaultDistanceIntervalMeters;
+
+  const rawThreshold = Number(overrides.accuracyThreshold);
+  const accuracyThreshold = Number.isFinite(rawThreshold) && rawThreshold > 0
+    ? rawThreshold
+    : BATTERY_OPTIMIZATION_BOUNDS.defaultAccuracyThresholdMeters;
+
+  return {
+    accuracyMode: 'Balanced',
+    timeInterval,
+    distanceInterval,
+    accuracyThreshold,
+  };
+}
+
 /**
  * Parameter standar Location Battery Optimization untuk pengujian
  */
 export function getBatteryOptimizationSettings() {
   return {
     accuracyMode: 'Balanced',
-    timeIntervalMs: 10000,
-    distanceIntervalMeters: 25,
-    maxLowAccuracyFilterMeters: 100,
-    hysteresisMinMeters: 10,
-    hysteresisMaxMeters: 25,
+    timeIntervalMs: BATTERY_OPTIMIZATION_BOUNDS.defaultTimeIntervalMs,
+    distanceIntervalMeters: BATTERY_OPTIMIZATION_BOUNDS.defaultDistanceIntervalMeters,
+    maxLowAccuracyFilterMeters: BATTERY_OPTIMIZATION_BOUNDS.defaultAccuracyThresholdMeters,
+    hysteresisMinMeters: BATTERY_OPTIMIZATION_BOUNDS.hysteresisMinMeters,
+    hysteresisMaxMeters: BATTERY_OPTIMIZATION_BOUNDS.hysteresisMaxMeters,
   };
 }

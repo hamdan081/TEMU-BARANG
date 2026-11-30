@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Platform,
+  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,7 +17,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   getBatteryOptimizationConfig,
   getCurrentLocationWithAddress,
-  getGPSCoordinates,
+  getReverseGeocodeCacheStats,
   isLocationServiceEnabled,
   reverseGeocodeCoordinates,
 } from '../services/location';
@@ -25,25 +25,34 @@ import {
   calculateBoundingRegion,
   calculateGeofenceTransition,
   CAMPUS_PRESETS,
+  DEFAULT_CAMPUS_GEOFENCE,
   formatAccuracy,
   formatCoordinate,
   formatGeofenceEventLog,
   formatMarkerInfo,
+  GEOFENCE_RADIUS_OPTIONS,
+  getDefaultHysteresisMeters,
   getMarkerPinColor,
   hasValidCoordinates,
   haversineDistanceMeters,
-  isInsideGeofence,
+  parseGeofenceSettings,
+  serializeGeofenceSettings,
 } from '../utils/locationMath';
 import { theme } from '../theme';
 
-const FALLBACK_REGION = {
-  // Titik awal peta default (Kota Malang / Kampus); bukan lokasi GPS hardcoded pengguna.
-  latitude: -7.9666,
-  longitude: 112.6326,
-  latitudeDelta: 0.035,
-  longitudeDelta: 0.035,
+const DEFAULT_CAMPUS_CENTER = {
+  latitude: DEFAULT_CAMPUS_GEOFENCE.latitude,
+  longitude: DEFAULT_CAMPUS_GEOFENCE.longitude,
 };
-const RADIUS_OPTIONS = [100, 150, 300, 500];
+
+const FALLBACK_REGION = {
+  // Titik awal peta default kampus (-7.9467, 112.6156); bukan lokasi GPS hardcoded pengguna.
+  latitude: DEFAULT_CAMPUS_GEOFENCE.latitude,
+  longitude: DEFAULT_CAMPUS_GEOFENCE.longitude,
+  latitudeDelta: 0.025,
+  longitudeDelta: 0.025,
+};
+const RADIUS_OPTIONS = GEOFENCE_RADIUS_OPTIONS;
 
 function ActionButton({ title, onPress, disabled = false, secondary = false, icon = null }) {
   return (
@@ -82,6 +91,10 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
   const mapRef = useRef(null);
   const watchRef = useRef(null);
   const wasInsideRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const isStartingTrackingRef = useRef(false);
+  const trackingSessionRef = useRef(0);
+  const centerGeocodeSeqRef = useRef(0);
 
   // State lokasi & GPS
   const [currentLocation, setCurrentLocation] = useState(null);
@@ -97,18 +110,19 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
   const [filterType, setFilterType] = useState('all'); // 'all' | 'Hilang' | 'Ditemukan'
 
   // State Reverse Geocoding Interaktif (Task 3)
-  const [rgLat, setRgLat] = useState('-7.9666');
-  const [rgLng, setRgLng] = useState('112.6326');
+  const [rgLat, setRgLat] = useState(String(DEFAULT_CAMPUS_GEOFENCE.latitude));
+  const [rgLng, setRgLng] = useState(String(DEFAULT_CAMPUS_GEOFENCE.longitude));
   const [rgLoading, setRgLoading] = useState(false);
   const [rgResult, setRgResult] = useState(null);
   const [rgError, setRgError] = useState('');
+  const [rgCacheStats, setRgCacheStats] = useState(() => getReverseGeocodeCacheStats());
 
-  // State Geofencing (Task 3)
-  const [geofenceName, setGeofenceName] = useState('Zona Kampus TemuBarang');
-  const [geofenceCenter, setGeofenceCenter] = useState(null);
-  const [geofenceCenterAddress, setGeofenceCenterAddress] = useState('');
+  // State Geofencing (Task 3) — default Kampus (-7.9467, 112.6156) radius 300m
+  const [geofenceName, setGeofenceName] = useState(DEFAULT_CAMPUS_GEOFENCE.name);
+  const [geofenceCenter, setGeofenceCenter] = useState(DEFAULT_CAMPUS_CENTER);
+  const [geofenceCenterAddress, setGeofenceCenterAddress] = useState(DEFAULT_CAMPUS_GEOFENCE.address);
   const [geofenceCenterAddressLoading, setGeofenceCenterAddressLoading] = useState(false);
-  const [geofenceRadius, setGeofenceRadius] = useState(300);
+  const [geofenceRadius, setGeofenceRadius] = useState(DEFAULT_CAMPUS_GEOFENCE.defaultRadius);
   const [tracking, setTracking] = useState(false);
   const [insideGeofence, setInsideGeofence] = useState(null);
   const [geofenceMessage, setGeofenceMessage] = useState('');
@@ -117,60 +131,80 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
   const [loadedSettingsKey, setLoadedSettingsKey] = useState(null);
   const settingsKey = useMemo(() => `temubarang.geofence.settings.v1.${userId ?? 'guest'}`, [userId]);
 
+  const geofenceCenterRef = useRef(geofenceCenter);
+  const geofenceRadiusRef = useRef(geofenceRadius);
+  const geofenceNameRef = useRef(geofenceName);
+
+  useEffect(() => {
+    geofenceCenterRef.current = geofenceCenter;
+    geofenceRadiusRef.current = geofenceRadius;
+    geofenceNameRef.current = geofenceName;
+  }, [geofenceCenter, geofenceRadius, geofenceName]);
+
   // Tambahkan peristiwa ke riwayat (maksimal 5 peristiwa terakhir)
   const addEventToHistory = useCallback((log) => {
     setEventHistory(prev => [log, ...prev].slice(0, 5));
   }, []);
 
-  // Load geofence settings dari AsyncStorage
+  // Load geofence settings dari AsyncStorage dengan fallback pusat kampus default (-7.9467, 112.6156)
   useEffect(() => {
     let active = true;
     setLoadedSettingsKey(null);
-    setGeofenceCenter(null);
-    setGeofenceRadius(300);
+    setGeofenceCenter(DEFAULT_CAMPUS_CENTER);
+    setGeofenceRadius(DEFAULT_CAMPUS_GEOFENCE.defaultRadius);
+    setGeofenceName(DEFAULT_CAMPUS_GEOFENCE.name);
+    setGeofenceCenterAddress(DEFAULT_CAMPUS_GEOFENCE.address);
     AsyncStorage.getItem(settingsKey)
       .then(raw => {
         if (!active || !raw) return;
-        const saved = JSON.parse(raw);
-        if (hasValidCoordinates(saved.center)) setGeofenceCenter(saved.center);
-        if (RADIUS_OPTIONS.includes(Number(saved.radius))) setGeofenceRadius(Number(saved.radius));
-        if (saved.name) setGeofenceName(saved.name);
+        const saved = parseGeofenceSettings(raw, DEFAULT_CAMPUS_GEOFENCE);
+        setGeofenceCenter(saved.center);
+        setGeofenceRadius(saved.radius);
+        setGeofenceName(saved.name);
+        setGeofenceCenterAddress(saved.centerAddress);
       })
       .catch(() => {})
       .finally(() => { if (active) setLoadedSettingsKey(settingsKey); });
     return () => { active = false; };
   }, [settingsKey]);
 
-  // Simpan geofence settings ke AsyncStorage
+  // Simpan geofence settings (pusat area, radius, nama, alamat) ke AsyncStorage
   useEffect(() => {
     if (loadedSettingsKey !== settingsKey) return;
     AsyncStorage.setItem(
       settingsKey,
-      JSON.stringify({ center: geofenceCenter, radius: geofenceRadius, name: geofenceName })
+      serializeGeofenceSettings({
+        center: geofenceCenter,
+        radius: geofenceRadius,
+        name: geofenceName,
+        centerAddress: geofenceCenterAddress,
+      })
     ).catch(() => {});
-  }, [loadedSettingsKey, settingsKey, geofenceCenter, geofenceRadius, geofenceName]);
+  }, [loadedSettingsKey, settingsKey, geofenceCenter, geofenceRadius, geofenceName, geofenceCenterAddress]);
 
-  // Reverse geocode pusat geofence otomatis saat geofenceCenter berubah
-  useEffect(() => {
-    if (!hasValidCoordinates(geofenceCenter)) {
+  // Reverse geocoding on-demand & ter-cache untuk alamat pusat geofence
+  const resolveGeofenceCenterAddress = useCallback(async (targetCenter, options = {}) => {
+    if (!hasValidCoordinates(targetCenter)) {
       setGeofenceCenterAddress('');
       return;
     }
-    let active = true;
+    const seq = ++centerGeocodeSeqRef.current;
     setGeofenceCenterAddressLoading(true);
-    reverseGeocodeCoordinates(geofenceCenter)
-      .then(res => {
-        if (!active) return;
-        setGeofenceCenterAddress(res.address || 'Alamat belum tersedia untuk koordinat ini');
-      })
-      .catch(() => {
-        if (active) setGeofenceCenterAddress('Alamat tidak dapat dimuat');
-      })
-      .finally(() => {
-        if (active) setGeofenceCenterAddressLoading(false);
-      });
-    return () => { active = false; };
-  }, [geofenceCenter?.latitude, geofenceCenter?.longitude]);
+    try {
+      const res = await reverseGeocodeCoordinates(targetCenter, options);
+      if (!isMountedRef.current || seq !== centerGeocodeSeqRef.current) return;
+      setGeofenceCenterAddress(res.address || 'Alamat belum tersedia untuk koordinat ini');
+      setRgCacheStats(getReverseGeocodeCacheStats());
+    } catch {
+      if (isMountedRef.current && seq === centerGeocodeSeqRef.current) {
+        setGeofenceCenterAddress('Alamat tidak dapat dimuat');
+      }
+    } finally {
+      if (isMountedRef.current && seq === centerGeocodeSeqRef.current) {
+        setGeofenceCenterAddressLoading(false);
+      }
+    }
+  }, []);
 
   // Laporan yang valid koordinatnya
   const mappedItems = useMemo(
@@ -262,17 +296,21 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
     setLocationError('');
     try {
       const result = await getCurrentLocationWithAddress();
+      if (!isMountedRef.current) return null;
+      setRgCacheStats(getReverseGeocodeCacheStats());
       setCurrentLocation(result);
       moveCameraTo(result, { zoom: 16, delta: 0.012 });
       if (result.geocodingWarning) setLocationError(result.geocodingWarning);
       return result;
     } catch (error) {
-      const message = error?.message || 'Lokasi perangkat tidak dapat diambil.';
-      setLocationError(message);
-      Alert.alert('Lokasi Tidak Tersedia', message);
+      if (isMountedRef.current) {
+        const message = error?.message || 'Lokasi perangkat tidak dapat diambil.';
+        setLocationError(message);
+        Alert.alert('Lokasi Tidak Tersedia', message);
+      }
       return null;
     } finally {
-      setLocationLoading(false);
+      if (isMountedRef.current) setLocationLoading(false);
     }
   }, [moveCameraTo]);
 
@@ -408,9 +446,9 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
   }, [focusItem?.id, focusItem?.latitude, focusItem?.longitude, moveCameraTo]);
 
   // =========================================================================
-  // TASK 3: REVERSE GEOCODING RUNNER
+  // TASK 3: REVERSE GEOCODING RUNNER (CACHED + ON-DEMAND)
   // =========================================================================
-  const executeReverseGeocode = useCallback(async (targetLat, targetLng) => {
+  const executeReverseGeocode = useCallback(async (targetLat, targetLng, options = {}) => {
     const lat = targetLat !== undefined ? targetLat : rgLat;
     const lng = targetLng !== undefined ? targetLng : rgLng;
 
@@ -425,128 +463,207 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
     setRgResult(null);
 
     try {
-      const res = await reverseGeocodeCoordinates({ latitude: lat, longitude: lng });
+      const res = await reverseGeocodeCoordinates({ latitude: lat, longitude: lng }, options);
+      if (!isMountedRef.current) return;
+      setRgCacheStats(getReverseGeocodeCacheStats());
       if (res.success && res.address) {
         setRgResult(res);
       } else {
         setRgError(res.warning || 'Alamat tidak ditemukan untuk koordinat tersebut.');
       }
     } catch (err) {
-      setRgError(err?.message || 'Terjadi kesalahan saat memproses reverse geocoding.');
+      if (isMountedRef.current) {
+        setRgError(err?.message || 'Terjadi kesalahan saat memproses reverse geocoding.');
+      }
     } finally {
-      setRgLoading(false);
+      if (isMountedRef.current) setRgLoading(false);
     }
   }, [rgLat, rgLng]);
-
-  // Gunakan hasil Reverse Geocoding sebagai Pusat Geofence
-  const applyRgAsGeofenceCenter = useCallback(() => {
-    if (!rgResult || !hasValidCoordinates(rgResult)) return;
-    if (tracking) stopTracking();
-    const center = {
-      latitude: Number(rgResult.latitude),
-      longitude: Number(rgResult.longitude),
-    };
-    setGeofenceCenter(center);
-    setGeofenceName(rgResult.address?.split(',')[0] || 'Titik Hasil Geocoding');
-    setGeofenceCenterAddress(rgResult.address);
-    wasInsideRef.current = null;
-    setInsideGeofence(null);
-    setGeofenceMessage(`Pusat area pantauan diperbarui dari hasil Reverse Geocoding.`);
-    moveCameraTo(center, { zoom: 16.5, delta: 0.010 });
-    setSelectedMarker({
-      type: 'geofence',
-      latitude: center.latitude,
-      longitude: center.longitude,
-      radius: geofenceRadius,
-    });
-  }, [rgResult, tracking, geofenceRadius, moveCameraTo]);
 
   // =========================================================================
   // TASK 3: GEOFENCING CORE & BATTERY OPTIMIZATION
   // =========================================================================
-  // Geofencing tracking cleanup saat unmount
-  const stopTracking = useCallback(() => {
+  const handleGeofenceEvaluation = useCallback((location, center, radius, areaName, { resetBaseline = false, allowInitialAlert = false } = {}) => {
+    const result = calculateGeofenceTransition({
+      wasInside: resetBaseline ? null : wasInsideRef.current,
+      currentLocation: location,
+      center,
+      radius,
+    });
+
+    if (result.nowInside === null) return result;
+
+    if ((resetBaseline || wasInsideRef.current === null) && !allowInitialAlert) {
+      wasInsideRef.current = result.nowInside;
+      setInsideGeofence(result.nowInside);
+      const initialLog = result.nowInside
+        ? `Perangkat terdeteksi di dalam area pantauan (${Math.round(result.distance)}m).`
+        : `Perangkat terdeteksi di luar area pantauan (${Math.round(result.distance)}m).`;
+      setLastEvent(initialLog);
+      addEventToHistory(result.nowInside ? 'ENTER (Status Awal)' : 'EXIT (Status Awal)');
+      return result;
+    }
+
+    if (wasInsideRef.current !== result.nowInside && result.event) {
+      wasInsideRef.current = result.nowInside;
+      setInsideGeofence(result.nowInside);
+      const eventTitle = result.event === 'ENTER' ? '🔔 Memasuki Area Pantauan (ENTER)' : '⚠️ Keluar dari Area Pantauan (EXIT)';
+      const eventMessage = result.event === 'ENTER'
+        ? `Perangkat terdeteksi memasuki area pantauan "${areaName}". Jarak: ${Math.round(result.distance)} meter (Radius: ${radius}m, Hysteresis: ±${result.hysteresis}m).`
+        : `Perangkat terdeteksi keluar dari area pantauan "${areaName}". Jarak: ${Math.round(result.distance)} meter (Radius: ${radius}m, Hysteresis: ±${result.hysteresis}m).`;
+      const logEntry = formatGeofenceEventLog(result.event);
+      setLastEvent(logEntry);
+      addEventToHistory(logEntry);
+      Alert.alert(eventTitle, eventMessage);
+    }
+
+    return result;
+  }, [addEventToHistory]);
+
+  // Geofencing tracking cleanup saat stop, unmount, atau aplikasi ke background
+  const stopTracking = useCallback((reasonMessage = 'Pemantauan area dihentikan.') => {
+    trackingSessionRef.current += 1;
     watchRef.current?.remove?.();
     watchRef.current = null;
     wasInsideRef.current = null;
     setInsideGeofence(null);
     setTracking(false);
-    setGeofenceMessage('Pemantauan area dihentikan.');
+    setGeofenceMessage(reasonMessage);
   }, []);
 
-  useEffect(() => () => {
-    watchRef.current?.remove?.();
-    watchRef.current = null;
-  }, []);
+  useEffect(() => {
+    isMountedRef.current = true;
+    const appStateSub = AppState?.addEventListener?.('change', nextState => {
+      if (nextState !== 'active' && watchRef.current) {
+        trackingSessionRef.current += 1;
+        watchRef.current?.remove?.();
+        watchRef.current = null;
+        wasInsideRef.current = null;
+        if (isMountedRef.current) {
+          setInsideGeofence(null);
+          setTracking(false);
+          setGeofenceMessage('Pemantauan dihentikan otomatis saat aplikasi diminimalkan untuk menghemat baterai.');
+        }
+      }
+    });
 
-  const setCenterToCurrentLocation = () => {
-    if (!hasValidCoordinates(currentLocation)) {
-      Alert.alert('Lokasi Belum Tersedia', 'Ambil lokasi GPS terlebih dahulu.');
-      return;
-    }
-    if (tracking) stopTracking();
-    const center = {
-      latitude: Number(currentLocation.latitude),
-      longitude: Number(currentLocation.longitude),
+    return () => {
+      isMountedRef.current = false;
+      trackingSessionRef.current += 1;
+      watchRef.current?.remove?.();
+      watchRef.current = null;
+      appStateSub?.remove?.();
     };
-    setGeofenceCenter(center);
-    setGeofenceName('Lokasi GPS Pengguna');
-    wasInsideRef.current = null;
-    setInsideGeofence(null);
-    setGeofenceMessage('Pusat area pantauan menggunakan lokasi GPS saat ini.');
-    moveCameraTo(center, { zoom: 16, delta: 0.012 });
-  };
+  }, []);
 
-  const selectCampusPreset = useCallback((preset) => {
-    if (tracking) stopTracking();
-    const center = { latitude: preset.latitude, longitude: preset.longitude };
+  // Helper terpusat untuk memperbarui pusat area geofence tanpa duplikasi
+  const updateGeofenceCenter = useCallback(({ center, name, address = '', nextRadius = null, message, zoom = 16.5, delta = 0.010 }) => {
+    const resolvedRadius = RADIUS_OPTIONS.includes(Number(nextRadius)) ? Number(nextRadius) : geofenceRadiusRef.current;
+    geofenceCenterRef.current = center;
+    geofenceNameRef.current = name;
+    geofenceRadiusRef.current = resolvedRadius;
+
     setGeofenceCenter(center);
-    setGeofenceName(preset.name);
-    setGeofenceRadius(preset.defaultRadius || 300);
-    wasInsideRef.current = null;
-    setInsideGeofence(null);
-    setGeofenceMessage(`Pusat area pantauan diatur ke ${preset.name}.`);
-    moveCameraTo(center, { zoom: 16.5, delta: 0.010 });
+    setGeofenceName(name);
+    setGeofenceCenterAddress(address);
+    if (nextRadius !== null && RADIUS_OPTIONS.includes(Number(nextRadius))) {
+      setGeofenceRadius(resolvedRadius);
+    }
+
+    setGeofenceMessage(message);
+    moveCameraTo(center, { zoom, delta });
     setSelectedMarker({
       type: 'geofence',
       latitude: center.latitude,
       longitude: center.longitude,
-      radius: preset.defaultRadius || 300,
+      radius: resolvedRadius,
+      name,
+      address,
     });
-  }, [tracking, stopTracking, moveCameraTo]);
 
-  const handleMapLongPress = event => {
-    if (tracking) stopTracking();
+    if (watchRef.current && hasValidCoordinates(currentLocation)) {
+      handleGeofenceEvaluation(currentLocation, center, resolvedRadius, name, { resetBaseline: true });
+    } else {
+      wasInsideRef.current = null;
+      setInsideGeofence(null);
+    }
+  }, [currentLocation, handleGeofenceEvaluation, moveCameraTo]);
+
+  // Gunakan hasil Reverse Geocoding sebagai Pusat Geofence
+  const applyRgAsGeofenceCenter = useCallback(() => {
+    if (!rgResult || !hasValidCoordinates(rgResult)) return;
+    updateGeofenceCenter({
+      center: { latitude: Number(rgResult.latitude), longitude: Number(rgResult.longitude) },
+      name: rgResult.address?.split(',')[0] || 'Titik Hasil Geocoding',
+      address: rgResult.address,
+      message: 'Pusat area pantauan diperbarui dari hasil Reverse Geocoding.',
+    });
+  }, [rgResult, updateGeofenceCenter]);
+
+  const setCenterToCurrentLocation = useCallback(() => {
+    if (!hasValidCoordinates(currentLocation)) {
+      Alert.alert('Lokasi Belum Tersedia', 'Ambil lokasi GPS terlebih dahulu.');
+      return;
+    }
+    const center = {
+      latitude: Number(currentLocation.latitude),
+      longitude: Number(currentLocation.longitude),
+    };
+    updateGeofenceCenter({
+      center,
+      name: 'Lokasi GPS Pengguna',
+      address: currentLocation.address || '',
+      message: 'Pusat area pantauan menggunakan lokasi GPS saat ini.',
+      zoom: 16,
+      delta: 0.012,
+    });
+    if (!currentLocation.address) {
+      resolveGeofenceCenterAddress(center);
+    }
+  }, [currentLocation, resolveGeofenceCenterAddress, updateGeofenceCenter]);
+
+  const selectCampusPreset = useCallback((preset) => {
+    const center = { latitude: preset.latitude, longitude: preset.longitude };
+    updateGeofenceCenter({
+      center,
+      name: preset.name,
+      address: preset.address || '',
+      nextRadius: preset.defaultRadius || 300,
+      message: `Pusat area pantauan diatur ke ${preset.name}.`,
+    });
+  }, [updateGeofenceCenter]);
+
+  const handleMapLongPress = useCallback(event => {
     const coordinate = event?.nativeEvent?.coordinate;
     if (!hasValidCoordinates(coordinate)) return;
     const center = {
       latitude: Number(coordinate.latitude),
       longitude: Number(coordinate.longitude),
     };
-    setGeofenceCenter(center);
-    setGeofenceName('Titik Terpilih pada Peta');
-    wasInsideRef.current = null;
-    setInsideGeofence(null);
-    setGeofenceMessage('Pusat area pantauan dipilih dari titik pada peta.');
-    setSelectedMarker({
-      type: 'geofence',
-      latitude: center.latitude,
-      longitude: center.longitude,
-      radius: geofenceRadius,
+    updateGeofenceCenter({
+      center,
+      name: 'Titik Terpilih pada Peta',
+      address: '',
+      message: 'Pusat area pantauan dipilih dari titik pada peta.',
     });
-  };
+    resolveGeofenceCenterAddress(center);
+  }, [resolveGeofenceCenterAddress, updateGeofenceCenter]);
 
   const startTracking = async () => {
-    if (tracking) return;
+    if (tracking || isStartingTrackingRef.current) return;
+    isStartingTrackingRef.current = true;
+    const sessionId = ++trackingSessionRef.current;
     setLocationError('');
     try {
       const serviceEnabled = await isLocationServiceEnabled();
+      if (!isMountedRef.current || sessionId !== trackingSessionRef.current) return;
       if (!serviceEnabled) {
         Alert.alert('GPS Tidak Aktif', 'Layanan GPS/lokasi pada perangkat tidak aktif. Mohon aktifkan GPS perangkat Anda terlebih dahulu.');
         return;
       }
 
       const permission = await Location.requestForegroundPermissionsAsync();
+      if (!isMountedRef.current || sessionId !== trackingSessionRef.current) return;
       if (!permission.granted) {
         Alert.alert('Izin Lokasi Ditolak', 'Izin lokasi diperlukan untuk memantau area. Izinkan TemuBarang mengakses lokasi saat aplikasi digunakan.');
         return;
@@ -556,17 +673,20 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       if (!hasValidCoordinates(baseline)) {
         baseline = await captureCurrentLocation();
       }
+      if (!isMountedRef.current || sessionId !== trackingSessionRef.current) return;
       if (!hasValidCoordinates(baseline)) return;
 
-      let center = geofenceCenter;
+      let center = geofenceCenterRef.current;
+      let areaName = geofenceNameRef.current;
       if (!hasValidCoordinates(center)) {
-        center = {
-          latitude: Number(baseline.latitude),
-          longitude: Number(baseline.longitude),
-        };
+        center = DEFAULT_CAMPUS_CENTER;
+        areaName = DEFAULT_CAMPUS_GEOFENCE.name;
+        geofenceCenterRef.current = center;
+        geofenceNameRef.current = areaName;
         setGeofenceCenter(center);
-        setGeofenceName('Lokasi GPS Pengguna');
-        setGeofenceMessage('Pusat area pantauan otomatis menggunakan lokasi GPS saat ini.');
+        setGeofenceName(areaName);
+        setGeofenceCenterAddress(DEFAULT_CAMPUS_GEOFENCE.address);
+        setGeofenceMessage('Pusat area pantauan otomatis diatur ke Kampus Utama (-7.9467, 112.6156).');
       }
 
       if (Number.isFinite(baseline.accuracy) && baseline.accuracy > 100) {
@@ -574,20 +694,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         return;
       }
 
-      const transition = calculateGeofenceTransition({
-        wasInside: null,
-        currentLocation: baseline,
-        center,
-        radius: geofenceRadius,
-      });
-
-      wasInsideRef.current = transition.nowInside;
-      setInsideGeofence(transition.nowInside);
-      const initialLog = transition.nowInside
-        ? 'Perangkat terdeteksi di dalam area pantauan.'
-        : 'Perangkat terdeteksi di luar area pantauan.';
-      setLastEvent(initialLog);
-      addEventToHistory(transition.nowInside ? 'ENTER (Status Awal)' : 'EXIT (Status Awal)');
+      handleGeofenceEvaluation(baseline, center, geofenceRadiusRef.current, areaName, { resetBaseline: true });
 
       const optConfig = getBatteryOptimizationConfig();
 
@@ -599,6 +706,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           mayShowUserSettingsDialog: true,
         },
         position => {
+          if (!isMountedRef.current || sessionId !== trackingSessionRef.current) return;
           const nextLocation = {
             latitude: position.coords.latitude,
             longitude: position.coords.longitude,
@@ -615,45 +723,51 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             return;
           }
 
-          const result = calculateGeofenceTransition({
-            wasInside: wasInsideRef.current,
-            currentLocation: nextLocation,
-            center,
-            radius: geofenceRadius,
-          });
-
-          if (wasInsideRef.current !== result.nowInside && result.event) {
-            wasInsideRef.current = result.nowInside;
-            setInsideGeofence(result.nowInside);
-            const eventTitle = result.event === 'ENTER' ? '🔔 Memasuki Area Pantauan' : '⚠️ Keluar dari Area Pantauan';
-            const eventMessage = result.event === 'ENTER'
-              ? `Perangkat terdeteksi memasuki area pantauan "${geofenceName}". Jarak: ${Math.round(result.distance)} meter (Radius: ${geofenceRadius}m).`
-              : `Perangkat terdeteksi keluar dari area pantauan "${geofenceName}". Jarak: ${Math.round(result.distance)} meter (Radius: ${geofenceRadius}m).`;
-            const logEntry = formatGeofenceEventLog(result.event);
-            setLastEvent(logEntry);
-            addEventToHistory(logEntry);
-            Alert.alert(eventTitle, eventMessage);
-          }
+          handleGeofenceEvaluation(
+            nextLocation,
+            geofenceCenterRef.current,
+            geofenceRadiusRef.current,
+            geofenceNameRef.current
+          );
         },
-        message => setLocationError(message || 'Pembaruan lokasi mengalami kendala.')
+        message => {
+          if (isMountedRef.current) {
+            setLocationError(message || 'Pembaruan lokasi mengalami kendala.');
+          }
+        }
       );
 
+      if (!isMountedRef.current || sessionId !== trackingSessionRef.current) {
+        subscription?.remove?.();
+        return;
+      }
+
+      watchRef.current?.remove?.();
       watchRef.current = subscription;
       setTracking(true);
       setGeofenceMessage('Pemantauan area aktif di foreground (Location Battery Optimization aktif).');
     } catch (error) {
-      const message = error?.message || 'Pemantauan area tidak dapat dimulai.';
-      setLocationError(message);
-      Alert.alert('Geofencing Tidak Aktif', message);
+      if (isMountedRef.current) {
+        const message = error?.message || 'Pemantauan area tidak dapat dimulai.';
+        setLocationError(message);
+        Alert.alert('Geofencing Tidak Aktif', message);
+      }
+    } finally {
+      isStartingTrackingRef.current = false;
     }
   };
 
   const changeRadius = nextRadius => {
-    if (tracking) stopTracking();
+    geofenceRadiusRef.current = nextRadius;
     setGeofenceRadius(nextRadius);
-    setInsideGeofence(null);
-    wasInsideRef.current = null;
-    setGeofenceMessage('Radius diperbarui. Aktifkan kembali pemantauan area.');
+    if (watchRef.current && hasValidCoordinates(currentLocation) && hasValidCoordinates(geofenceCenterRef.current)) {
+      setGeofenceMessage(`Radius pantauan diperbarui menjadi ${nextRadius}m (Hysteresis ±${getDefaultHysteresisMeters(nextRadius)}m).`);
+      handleGeofenceEvaluation(currentLocation, geofenceCenterRef.current, nextRadius, geofenceNameRef.current);
+    } else {
+      setInsideGeofence(null);
+      wasInsideRef.current = null;
+      setGeofenceMessage(`Radius diperbarui menjadi ${nextRadius}m dan disimpan ke AsyncStorage.`);
+    }
   };
 
   // Simulasi Pergerakan untuk Pengujian & Demo Evaluasi Praktikum
@@ -677,31 +791,12 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
     setCurrentLocation(simCoords);
     moveCameraTo(simCoords, { zoom: 16.5 });
 
-    const result = calculateGeofenceTransition({
-      wasInside: wasInsideRef.current,
-      currentLocation: simCoords,
-      center,
-      radius: geofenceRadius,
-    });
-
-    if (wasInsideRef.current !== result.nowInside && result.event) {
-      wasInsideRef.current = result.nowInside;
-      setInsideGeofence(result.nowInside);
-      const eventTitle = result.event === 'ENTER' ? '🔔 Memasuki Area Pantauan (ENTER)' : '⚠️ Keluar dari Area Pantauan (EXIT)';
-      const eventMessage = result.event === 'ENTER'
-        ? `Perangkat terdeteksi memasuki area pantauan "${geofenceName}". Jarak: ${Math.round(result.distance)} meter (Radius: ${geofenceRadius}m).`
-        : `Perangkat terdeteksi keluar dari area pantauan "${geofenceName}". Jarak: ${Math.round(result.distance)} meter (Radius: ${geofenceRadius}m).`;
-      const logEntry = formatGeofenceEventLog(result.event);
-      setLastEvent(logEntry);
-      addEventToHistory(logEntry);
-      Alert.alert(eventTitle, eventMessage);
-    } else {
-      wasInsideRef.current = result.nowInside;
-      setInsideGeofence(result.nowInside);
-      const note = `Perangkat sudah berada ${result.nowInside ? 'di dalam' : 'di luar'} area pantauan (${Math.round(result.distance)}m).`;
+    const result = handleGeofenceEvaluation(simCoords, center, geofenceRadius, geofenceName);
+    if (!result.event && result.nowInside !== null) {
+      const note = `Perangkat berada ${result.nowInside ? 'di dalam' : 'di luar'} area pantauan (${Math.round(result.distance)}m).`;
       setLastEvent(note);
     }
-  }, [geofenceCenter, geofenceRadius, geofenceName, moveCameraTo, addEventToHistory]);
+  }, [geofenceCenter, geofenceRadius, geofenceName, moveCameraTo, handleGeofenceEvaluation]);
 
   const currentDistance = useMemo(() => {
     if (!hasValidCoordinates(currentLocation) || !hasValidCoordinates(geofenceCenter)) return null;
@@ -1137,15 +1232,29 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       </InfoCard>
 
       {/* ============================================================== */}
-      {/* TASK 3: REVERSE GEOCODING                                      */}
+      {/* TASK 3: REVERSE GEOCODING (CACHING + ON-DEMAND)                */}
       {/* ============================================================== */}
-      <InfoCard title="Task 3 — Reverse Geocoding" badge="Koordinat → Alamat">
+      <InfoCard title="Task 3 — Reverse Geocoding" badge="Cached • On-Demand">
         <Text style={styles.bodyText}>
-          Ubah koordinat Latitude dan Longitude menjadi alamat lengkap yang mudah dibaca menggunakan Location API (expo-location). Dilengkapi penanganan kondisi alamat tidak ditemukan, status loading, dan error handling.
+          Ubah koordinat Latitude dan Longitude menjadi alamat lengkap (jalan, distrik, kota) menggunakan Location.reverseGeocodeAsync. Pemanggilan bersifat on-demand dengan cache koordinat agar hemat kuota dan baterai.
         </Text>
 
         <Text style={styles.label}>Pilih Sumber Koordinat:</Text>
         <View style={styles.presetChipRow}>
+          <Pressable
+            onPress={() => {
+              const lat = String(DEFAULT_CAMPUS_GEOFENCE.latitude);
+              const lng = String(DEFAULT_CAMPUS_GEOFENCE.longitude);
+              setRgLat(lat);
+              setRgLng(lng);
+              executeReverseGeocode(lat, lng);
+            }}
+            style={styles.presetChip}
+          >
+            <Ionicons name="school-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
+            <Text style={styles.presetChipText}>Kampus Default (-7.9467, 112.6156)</Text>
+          </Pressable>
+
           <Pressable
             onPress={() => {
               setRgLat('-7.9666');
@@ -1154,8 +1263,8 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             }}
             style={styles.presetChip}
           >
-            <Ionicons name="school-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
-            <Text style={styles.presetChipText}>Contoh Dosen (-7.9666, 112.6326)</Text>
+            <Ionicons name="business-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
+            <Text style={styles.presetChipText}>Pusat Kota (-7.9666, 112.6326)</Text>
           </Pressable>
 
           {hasValidCoordinates(currentLocation) && (
@@ -1198,7 +1307,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             <TextInput
               value={rgLat}
               onChangeText={setRgLat}
-              placeholder="-7.9666"
+              placeholder="-7.9467"
               keyboardType="numeric"
               style={styles.rgTextInput}
             />
@@ -1208,7 +1317,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             <TextInput
               value={rgLng}
               onChangeText={setRgLng}
-              placeholder="112.6326"
+              placeholder="112.6156"
               keyboardType="numeric"
               style={styles.rgTextInput}
             />
@@ -1221,6 +1330,10 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           disabled={rgLoading}
           icon="search-outline"
         />
+
+        <Text style={styles.hint}>
+          Status Cache Geocoding: {rgCacheStats.size} titik tersimpan • {rgCacheStats.hits} cache hit (hemat kuota API).
+        </Text>
 
         {rgLoading && (
           <View style={styles.loadingBox}>
@@ -1241,6 +1354,11 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             <View style={styles.rgResultHeader}>
               <Ionicons name="checkmark-circle" size={18} color={theme.colors.success} style={{ marginRight: 6 }} />
               <Text style={styles.rgResultTitle}>Alamat Berhasil Ditemukan</Text>
+              <View style={[styles.rgCacheBadge, rgResult.fromCache ? styles.rgCacheHit : styles.rgCacheLive]}>
+                <Text style={[styles.rgCacheBadgeText, rgResult.fromCache ? styles.rgCacheHitText : styles.rgCacheLiveText]}>
+                  {rgResult.fromCache ? 'Dari Cache' : 'Live Geocoder'}
+                </Text>
+              </View>
             </View>
             <Text style={styles.rgResultAddress}>{rgResult.address}</Text>
 
@@ -1273,6 +1391,14 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
               secondary
               icon="radio-outline"
             />
+            {rgResult.fromCache && (
+              <ActionButton
+                title="↻ Perbarui Alamat Langsung (Bypass Cache)"
+                onPress={() => executeReverseGeocode(rgResult.latitude, rgResult.longitude, { forceRefresh: true })}
+                secondary
+                icon="refresh-outline"
+              />
+            )}
           </View>
         )}
       </InfoCard>
@@ -1280,9 +1406,9 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       {/* ============================================================== */}
       {/* TASK 3: GEOFENCING (AREA PANTAUAN KAMPUS)                      */}
       {/* ============================================================== */}
-      <InfoCard title="Task 3 — Geofencing (Area Pantauan)" badge={tracking ? 'Memantau' : 'Standby'}>
+      <InfoCard title="Task 3 — Geofencing Area Kampus" badge={tracking ? 'Memantau' : 'Standby'}>
         <Text style={styles.bodyText}>
-          Tentukan area pantauan di lingkungan kampus dan radius geofence. Sistem memantau posisi perangkat, mendeteksi Enter Event saat masuk, dan Exit Event saat keluar dari area.
+          Pantau perimeter area kampus (default: -7.9467, 112.6156) dengan pilihan radius 150m, 300m, atau 500m. Sistem menghitung jarak via Haversine Formula dan mendeteksi Enter/Exit dengan ambang Hysteresis 8–20m.
         </Text>
 
         <Text style={styles.label}>Pilih Zona Pantauan Kampus (Preset):</Text>
@@ -1314,7 +1440,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           icon="navigate-outline"
         />
 
-        <Text style={styles.label}>Pilih Radius Pantauan:</Text>
+        <Text style={styles.label}>Pilih Radius Pantauan (150m / 300m / 500m):</Text>
         <View style={styles.radiusRow}>
           {RADIUS_OPTIONS.map(option => (
             <Pressable
@@ -1367,9 +1493,11 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
               Koordinat Pusat: {formatCoordinate(geofenceCenter.latitude)}, {formatCoordinate(geofenceCenter.longitude)}
             </Text>
             <Text style={styles.bodyText}>
-              Alamat Pusat: {geofenceCenterAddressLoading ? 'Memuat alamat...' : geofenceCenterAddress || 'Alamat koordinat'}
+              Alamat Pusat: {geofenceCenterAddressLoading ? 'Memuat alamat...' : geofenceCenterAddress || 'Ketuk tombol di bawah untuk memuat alamat on-demand'}
             </Text>
-            <Text style={styles.bodyText}>Radius Pantauan: {geofenceRadius} meter</Text>
+            <Text style={styles.bodyText}>
+              Radius Pantauan: {geofenceRadius} meter • Hysteresis: ±{getDefaultHysteresisMeters(geofenceRadius)} meter (8–20m)
+            </Text>
             {currentDistance !== null ? (
               <Text style={styles.distanceText}>
                 Jarak Perangkat ke Pusat: <Text style={styles.rgBold}>{Math.round(currentDistance)} meter</Text>
@@ -1377,6 +1505,17 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             ) : (
               <Text style={styles.distanceText}>Posisi perangkat belum tersedia untuk mengukur jarak.</Text>
             )}
+            <Pressable
+              onPress={() => resolveGeofenceCenterAddress(geofenceCenter)}
+              disabled={geofenceCenterAddressLoading}
+              style={styles.centerAddressBtn}
+              accessibilityRole="button"
+            >
+              <Ionicons name="location-outline" size={13} color={theme.colors.violet} style={{ marginRight: 4 }} />
+              <Text style={styles.centerAddressBtnText}>
+                {geofenceCenterAddressLoading ? 'Memuat Alamat...' : 'Muat / Segarkan Alamat Pusat (On-Demand)'}
+              </Text>
+            </Pressable>
           </View>
         ) : (
           <Text style={styles.muted}>Pusat area belum ditentukan. Pilih zona kampus di atas atau tekan lama titik pada peta.</Text>
@@ -1398,7 +1537,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         {/* Tombol Pemantauan GPS Foreground */}
         <ActionButton
           title={tracking ? 'Hentikan Pemantauan Area' : '▶ Mulai Pemantauan Area (Foreground GPS)'}
-          onPress={tracking ? stopTracking : startTracking}
+          onPress={() => (tracking ? stopTracking() : startTracking())}
           disabled={locationLoading}
           secondary={tracking}
           icon={tracking ? 'stop-circle-outline' : 'play-circle-outline'}
@@ -1427,14 +1566,14 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         </View>
 
         <Text style={styles.hint}>
-          Pemantauan berjalan di foreground selama halaman Peta terbuka. Pusat area dan radius tersimpan di AsyncStorage perangkat. Toleransi hysteresis mencegah alarm palsu akibat drift sinyal GPS.
+          Pemantauan berjalan di foreground selama halaman Peta terbuka. Pusat area dan radius tersimpan di AsyncStorage perangkat. Toleransi hysteresis (8–20m) mencegah alarm palsu akibat drift sinyal GPS.
         </Text>
       </InfoCard>
 
       {/* ============================================================== */}
       {/* BATTERY OPTIMIZATION & RESOURCE MANAGEMENT                    */}
       {/* ============================================================== */}
-      <InfoCard title="Location Battery Optimization" badge="Materi Pendukung Week 10">
+      <InfoCard title="Location Battery Optimization" badge="Week 11 • Battery Management">
         <Text style={styles.bodyText}>
           Penerapan teknik optimalisasi daya baterai perangkat saat menggunakan layanan geolokasi dan sensor GPS:
         </Text>
@@ -1445,11 +1584,11 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         </View>
         <View style={styles.optimizationRow}>
           <Text style={styles.optimizationTitle}>2. Interval Waktu Pembaruan</Text>
-          <Text style={styles.optimizationValue}>10.000 ms (10 detik)</Text>
+          <Text style={styles.optimizationValue}>10 detik (min. 4–10 detik)</Text>
         </View>
         <View style={styles.optimizationRow}>
           <Text style={styles.optimizationTitle}>3. Jarak Minimum Pembaruan</Text>
-          <Text style={styles.optimizationValue}>25 meter (distanceInterval)</Text>
+          <Text style={styles.optimizationValue}>25 meter (min. 10–25 meter)</Text>
         </View>
         <View style={styles.optimizationRow}>
           <Text style={styles.optimizationTitle}>4. Filter Sinyal Rendah</Text>
@@ -1457,11 +1596,15 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         </View>
         <View style={styles.optimizationRow}>
           <Text style={styles.optimizationTitle}>5. Buffer Toleransi (Hysteresis)</Text>
-          <Text style={styles.optimizationValue}>10 - 25m buffer perbatasan</Text>
+          <Text style={styles.optimizationValue}>8–20m (aktif: ±{getDefaultHysteresisMeters(geofenceRadius)}m)</Text>
         </View>
         <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>6. Pembersihan Subscription</Text>
-          <Text style={styles.optimizationValue}>Otomatis saat keluar halaman</Text>
+          <Text style={styles.optimizationTitle}>6. Reverse Geocoding</Text>
+          <Text style={styles.optimizationValue}>Cache ±11m + On-Demand</Text>
+        </View>
+        <View style={styles.optimizationRow}>
+          <Text style={styles.optimizationTitle}>7. Pembersihan Subscription</Text>
+          <Text style={styles.optimizationValue}>remove() saat unmount / background</Text>
         </View>
 
         {/* Perbandingan Foreground vs Background Tracking */}
@@ -1599,7 +1742,13 @@ const styles = StyleSheet.create({
   loadingBoxText: { fontSize: 11, color: '#64748B', fontWeight: '600' },
   rgResultCard: { backgroundColor: '#F8FAFC', borderRadius: 13, borderWidth: 1, borderColor: '#E2E8F0', padding: 12, marginTop: 9 },
   rgResultHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-  rgResultTitle: { fontSize: 12, fontWeight: '900', color: theme.colors.success },
+  rgResultTitle: { fontSize: 12, fontWeight: '900', color: theme.colors.success, flex: 1 },
+  rgCacheBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7 },
+  rgCacheHit: { backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#86EFAC' },
+  rgCacheLive: { backgroundColor: '#DBEAFE', borderWidth: 1, borderColor: '#93C5FD' },
+  rgCacheBadgeText: { fontSize: 9.5, fontWeight: '800' },
+  rgCacheHitText: { color: '#166534' },
+  rgCacheLiveText: { color: '#1D4ED8' },
   rgResultAddress: { fontSize: 13, fontWeight: '800', color: theme.colors.text, lineHeight: 19, marginBottom: 8 },
   rgDetailsBox: { backgroundColor: '#FFFFFF', borderRadius: 9, borderWidth: 1, borderColor: '#E2E8F0', padding: 9, marginBottom: 8 },
   rgDetailRow: { fontSize: 10.5, color: '#475569', lineHeight: 16 },
@@ -1630,6 +1779,8 @@ const styles = StyleSheet.create({
   textOutside: { color: '#DC2626' },
   textIdle: { color: '#64748B' },
   distanceText: { fontSize: 11, color: theme.colors.violet, marginTop: 4 },
+  centerAddressBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DDD6FE' },
+  centerAddressBtnText: { fontSize: 10.5, fontWeight: '800', color: theme.colors.violet },
   eventText: { color: '#8D5B19', fontSize: 11, fontWeight: '700', marginTop: 6 },
   historyBox: { backgroundColor: '#FFFBEB', borderRadius: 10, borderWidth: 1, borderColor: '#FDE68A', padding: 10, marginTop: 8 },
   historyTitle: { fontSize: 10.5, fontWeight: '800', color: '#92400E', marginBottom: 4 },
