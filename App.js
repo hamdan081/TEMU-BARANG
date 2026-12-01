@@ -11,7 +11,7 @@ import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from './theme';
 import {
-  ActivityIndicator,Alert,FlatList,Image,KeyboardAvoidingView,Modal,Platform,
+  ActivityIndicator,Alert,FlatList,Image,KeyboardAvoidingView,Linking,Modal,Platform,
   Pressable,SafeAreaView,ScrollView,StatusBar,StyleSheet,
   Text,TextInput,useWindowDimensions,View
 } from 'react-native';
@@ -28,6 +28,7 @@ import SensorScreen from './components/sensors/SensorScreen';
 import LocationScreen from './components/LocationScreen';
 import ReportLocationPicker from './components/ReportLocationPicker';
 import {findPotentialMatches} from './utils/barangMatching.mjs';
+import {buildLocationErrorFallback,formatAccuracy,formatCoordinate} from './utils/locationMath.mjs';
 import {getCurrentLocationWithAddress} from './services/location';
 import {categories,handlingStatuses,reportTypes} from './models/Barang';
 import {API_BASE_URL,ApiError,registerUser,loginWithAPI,getProfile,logoutAPI,fetchBarang,createBarang,claimFoundBarang,updateBarang,deleteBarang,reportBarang,markReturned,uploadPhoto,resolveImageUrl,refreshAccessToken,setApiBaseUrl,getApiBaseUrl,getAutoDetectedHost} from './services/api';
@@ -159,6 +160,7 @@ export default function App(){
  const [booting,setBooting]=useState(true);
  const [busy,setBusy]=useState(false);
  const [locationBusy,setLocationBusy]=useState(false);
+ const [locationFallback,setLocationFallback]=useState(null);
  const [message,setMessage]=useState('');
  const [error,setError]=useState('');
  const [items,setItems]=useState([]);
@@ -477,20 +479,23 @@ export default function App(){
  const doLogout = logout;
  const navigate=target=>{setScreen(target);setError('');setMessage('');};
  const selectItem=item=>{setSelected(item);navigate('detail');};
- const startReport=jenisLaporan=>{setEditingReportId(null);setForm({...blankForm,jenisLaporan});setSelectedImage(null);setSelectedImageBase64(null);setError('');setMessage('');navigate('report');};
- const changeReport=(key,value)=>setForm(previous=>key==='lokasi'?({...previous,lokasi:value,alamat:'',latitude:null,longitude:null,accuracy:null}):key==='jenisLaporan'?({...previous,jenisLaporan:value,verificationSecret:value==='Ditemukan'?'':previous.verificationSecret}):({...previous,[key]:value}));
+ const startReport=jenisLaporan=>{setEditingReportId(null);setForm({...blankForm,jenisLaporan});setSelectedImage(null);setSelectedImageBase64(null);setLocationFallback(null);setError('');setMessage('');navigate('report');};
+ const changeReport=(key,value)=>{
+  if(key==='lokasi')setLocationFallback(null);
+  setForm(previous=>key==='lokasi'?({...previous,lokasi:value,alamat:'',latitude:null,longitude:null,accuracy:null}):key==='jenisLaporan'?({...previous,jenisLaporan:value,verificationSecret:value==='Ditemukan'?'':previous.verificationSecret}):({...previous,[key]:value}));
+ };
  const startEditReport=target=>{
   if(!target||Number(target.ownerId)!==Number(authUser?.id)||target.matchedReportId||target.status==='Selesai Dikembalikan')return;
   setEditingReportId(target.id);
   setForm({...blankForm,nama:target.nama,kategori:target.kategori,deskripsi:target.deskripsi,lokasi:target.lokasi,jenisLaporan:target.jenisLaporan,image:target.image||'',latitude:target.latitude??null,longitude:target.longitude??null,accuracy:target.accuracy??null,alamat:target.alamat||''});
-  setSelectedImage(null);setSelectedImageBase64(null);setError('');setMessage('');navigate('report');
+  setSelectedImage(null);setSelectedImageBase64(null);setLocationFallback(null);setError('');setMessage('');navigate('report');
  };
- // Week 10 Task 01: Ambil lokasi GPS perangkat (latitude, longitude, accuracy) menggunakan expo-location.
+ // Week 10/11 Task 01: Ambil lokasi GPS perangkat (latitude, longitude, accuracy) menggunakan expo-location.
  const captureReportLocation=async()=>{
-  setLocationBusy(true);setError('');
+  setLocationBusy(true);setError('');setLocationFallback(null);
   try{
    const location=await getCurrentLocationWithAddress();
-   const readableAddress=location.address||`Koordinat ${Number(location.latitude).toFixed(6)}, ${Number(location.longitude).toFixed(6)}`;
+   const readableAddress=location.address||`Koordinat ${formatCoordinate(location.latitude)}, ${formatCoordinate(location.longitude)}`;
    setForm(previous=>({
     ...previous,
     lokasi:readableAddress,
@@ -502,11 +507,15 @@ export default function App(){
    const accuracyMeters = Number.isFinite(location.accuracy) ? Math.round(location.accuracy) : null;
    setMessage(accuracyMeters!==null && accuracyMeters>100
     ? `Lokasi GPS diambil (Akurasi: ±${accuracyMeters}m). Akurasi cukup lebar; Anda juga dapat memilih titik pada peta untuk menyempurnakan.`
-    : `Lokasi GPS berhasil diambil (Lat: ${Number(location.latitude).toFixed(5)}, Lng: ${Number(location.longitude).toFixed(5)}${accuracyMeters!==null?`, Akurasi: ±${accuracyMeters}m`:''}).`);
+    : `Lokasi GPS berhasil diambil (Lat: ${formatCoordinate(location.latitude)}, Lng: ${formatCoordinate(location.longitude)}${accuracyMeters!==null?`, Akurasi: ±${accuracyMeters}m`:''}).`);
   }catch(locationError){
-   const message=locationError?.message||'Lokasi perangkat tidak dapat diambil.';
-   setError(message);
-   Alert.alert('Gagal Mengambil Lokasi GPS',message);
+   const fallback=buildLocationErrorFallback(locationError);
+   setLocationFallback(fallback);
+   setError(fallback.message);
+   const buttons=fallback.canOpenSettings
+    ? [{text:'Buka Pengaturan',onPress:()=>Linking.openSettings().catch(()=>{})},{text:'Pilih Manual',style:'cancel'}]
+    : [{text:'Mengerti'}];
+   Alert.alert('Gagal Mengambil Lokasi GPS',`${fallback.message}\n\n${fallback.fallbackHint}`,buttons);
   }finally{setLocationBusy(false);}
  };
  // Week 9: POST /barang mengirim laporan barang hilang/temuan ke backend TemuBarang.
@@ -827,6 +836,33 @@ export default function App(){
        </View>
       </View>
       <Text style={styles.hint}>Gunakan GPS hanya jika kamu berada di lokasi kejadian. Untuk kejadian sebelumnya, pilih titik secara manual pada peta. Saat mengubah teks lokasi, koordinat GPS lama otomatis dihapus agar tidak salah titik. Gunakan area umum kampus dan hindari alamat rumah.</Text>
+      {locationFallback && (
+       <View style={styles.locationFallbackBox}>
+        <Text style={styles.locationFallbackTitle}>⚠️ Lokasi GPS Belum Tersedia</Text>
+        <Text style={styles.locationFallbackText}>{locationFallback.message}</Text>
+        <Text style={styles.locationFallbackHint}>{locationFallback.fallbackHint}</Text>
+        <View style={styles.locationFallbackActions}>
+         {locationFallback.canOpenSettings && (
+          <Pressable
+           onPress={()=>Linking.openSettings().catch(()=>{})}
+           accessibilityRole="button"
+           accessibilityLabel="Buka pengaturan izin lokasi"
+           style={styles.locationFallbackBtn}
+          >
+           <Text style={styles.locationFallbackBtnText}>⚙️ Buka Pengaturan</Text>
+          </Pressable>
+         )}
+         <Pressable
+          onPress={()=>setShowLocationPicker(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Pilih titik manual di peta"
+          style={styles.locationFallbackBtn}
+         >
+          <Text style={styles.locationFallbackBtnText}>🗺️ Pilih Titik di Peta</Text>
+         </Pressable>
+        </View>
+       </View>
+      )}
       {form.latitude!==null&&form.longitude!==null&&(
        <View style={styles.locationCaptureBox}>
         <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginBottom:5}}>
@@ -840,12 +876,9 @@ export default function App(){
           <Text style={{color:theme.colors.danger,fontSize:11,fontWeight:'800'}}>✕ Hapus Koordinat</Text>
          </Pressable>
         </View>
-        <Text style={styles.locationCaptureText}>Latitude: {Number(form.latitude).toFixed(6)}</Text>
-        <Text style={styles.locationCaptureText}>Longitude: {Number(form.longitude).toFixed(6)}</Text>
-        <Text style={styles.locationCaptureText}>
-         Akurasi: {Number.isFinite(form.accuracy)?`±${Math.round(form.accuracy)} meter`:'Tidak tersedia'}
-         {Number.isFinite(form.accuracy)?(form.accuracy<=30?' (Sangat Baik)':form.accuracy<=100?' (Cukup)':' (Rendah)'):''}
-        </Text>
+        <Text style={styles.locationCaptureText}>Latitude (Desimal): {formatCoordinate(form.latitude)}°</Text>
+        <Text style={styles.locationCaptureText}>Longitude (Desimal): {formatCoordinate(form.longitude)}°</Text>
+        <Text style={styles.locationCaptureText}>Toleransi Akurasi: {formatAccuracy(form.accuracy)}</Text>
         {form.alamat ? <Text style={[styles.locationCaptureText,{marginTop:3,fontWeight:'700',color:theme.colors.primaryDark}]}>Alamat: {form.alamat}</Text> : null}
        </View>
       )}
@@ -949,7 +982,7 @@ export default function App(){
     </>)}
    </ScrollView>}
   <BottomNav active={activeTab} onSelect={target=>{if(target==='report')startReport('Hilang');else navigate(target);}}/>
-  <ReportLocationPicker visible={showLocationPicker} initialCoordinate={form.latitude!==null&&form.longitude!==null?{latitude:form.latitude,longitude:form.longitude}:null} initialAddress={form.alamat} initialAccuracy={form.accuracy} onClose={()=>setShowLocationPicker(false)} onSelect={location=>{setForm(previous=>({...previous,lokasi:location.lokasi,alamat:location.address||'',latitude:location.latitude,longitude:location.longitude,accuracy:location.accuracy}));setMessage('Titik lokasi barang berhasil dipilih dari peta.');}}/>
+  <ReportLocationPicker visible={showLocationPicker} initialCoordinate={form.latitude!==null&&form.longitude!==null?{latitude:form.latitude,longitude:form.longitude}:null} initialAddress={form.alamat} initialAccuracy={form.accuracy} onClose={()=>setShowLocationPicker(false)} onSelect={location=>{setLocationFallback(null);setForm(previous=>({...previous,lokasi:location.lokasi,alamat:location.address||'',latitude:location.latitude,longitude:location.longitude,accuracy:location.accuracy}));setMessage('Titik lokasi barang berhasil dipilih dari peta.');}}/>
   <Modal visible={showFlagModal} transparent animationType="fade" onRequestClose={()=>setShowFlagModal(false)}>
    <View style={styles.modalOverlay}>
     <View style={[styles.modalCard,{maxWidth:wide?520:420}]}>
@@ -1052,6 +1085,13 @@ const styles=StyleSheet.create({
  locationCaptureBox:{backgroundColor:theme.colors.primarySoft,borderWidth:1,borderColor:'#D5E4F8',borderRadius:13,padding:13,marginBottom:14},
  locationCaptureTitle:{fontSize:11,fontWeight:'900',color:primary,marginBottom:5},
  locationCaptureText:{fontSize:11,color:'#3E5878',lineHeight:18},
+ locationFallbackBox:{backgroundColor:theme.colors.dangerSoft,borderWidth:1,borderColor:'#F3CBD2',borderRadius:13,padding:13,marginBottom:14},
+ locationFallbackTitle:{fontSize:11,fontWeight:'900',color:theme.colors.danger,marginBottom:4},
+ locationFallbackText:{fontSize:11,fontWeight:'700',color:'#842433',lineHeight:17},
+ locationFallbackHint:{fontSize:10.5,color:'#6B4A50',lineHeight:16,marginTop:4},
+ locationFallbackActions:{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:10},
+ locationFallbackBtn:{backgroundColor:'#FFFFFF',borderWidth:1,borderColor:'#E6B8C0',borderRadius:10,paddingHorizontal:11,paddingVertical:8},
+ locationFallbackBtnText:{fontSize:11,fontWeight:'800',color:theme.colors.danger},
  offlineBanner:{backgroundColor:'#A93345',paddingVertical:9,paddingHorizontal:16,alignItems:'center',justifyContent:'center',width:'100%'},
  offlineBannerText:{color:'#FFFFFF',fontSize:11,fontWeight:'700',textAlign:'center'},
  stateContainer:{alignItems:'center',justifyContent:'center',paddingVertical:30,paddingHorizontal:20,backgroundColor:'#FFFFFF',borderRadius:18,borderWidth:1,borderColor:theme.colors.border,marginVertical:13,alignSelf:'stretch'},

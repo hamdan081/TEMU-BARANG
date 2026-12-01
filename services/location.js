@@ -5,12 +5,25 @@
  */
 import * as Location from 'expo-location';
 import {
+  classifyLocationPermission,
   createReverseGeocodeCache,
   formatGeocodedAddress,
+  LOCATION_ERROR_CODES,
   normalizeBatteryOptimizationConfig,
+  normalizeGpsPosition,
 } from '../utils/locationMath';
 
 export { formatGeocodedAddress };
+
+export class LocationServiceError extends Error {
+  constructor(message, code = LOCATION_ERROR_CODES.POSITION_UNAVAILABLE, meta = {}) {
+    super(message);
+    this.name = 'LocationServiceError';
+    this.code = code;
+    this.canAskAgain = meta.canAskAgain ?? true;
+    this.needsSettings = Boolean(meta.needsSettings);
+  }
+}
 
 const reverseGeocodeCache = createReverseGeocodeCache({
   ttlMs: 15 * 60 * 1000, // 15 menit
@@ -51,29 +64,44 @@ export async function requestForegroundLocationPermission() {
 export async function getGPSCoordinates(options = {}) {
   const serviceEnabled = await isLocationServiceEnabled();
   if (!serviceEnabled) {
-    throw new Error('Layanan GPS/lokasi pada perangkat tidak aktif. Mohon aktifkan GPS perangkat Anda terlebih dahulu.');
+    throw new LocationServiceError(
+      'Layanan GPS/lokasi pada perangkat tidak aktif. Mohon aktifkan GPS perangkat Anda terlebih dahulu.',
+      LOCATION_ERROR_CODES.SERVICES_DISABLED,
+      { canAskAgain: true, needsSettings: true }
+    );
   }
 
   const permission = await Location.requestForegroundPermissionsAsync();
-  if (!permission.granted) {
-    const reason = permission.canAskAgain
-      ? 'Izin lokasi belum diberikan. Izinkan TemuBarang mengakses lokasi saat aplikasi digunakan.'
-      : 'Izin lokasi ditolak. Aktifkan izin lokasi TemuBarang melalui Pengaturan perangkat.';
-    throw new Error(reason);
+  const classifiedPermission = classifyLocationPermission(permission);
+  if (!classifiedPermission.granted) {
+    throw new LocationServiceError(classifiedPermission.message, classifiedPermission.code, {
+      canAskAgain: classifiedPermission.canAskAgain,
+      needsSettings: classifiedPermission.needsSettings,
+    });
   }
 
-  const position = await Location.getCurrentPositionAsync({
-    accuracy: options.accuracy || Location.Accuracy.Balanced,
-    mayShowUserSettingsDialog: true,
-  });
+  let position;
+  try {
+    position = await Location.getCurrentPositionAsync({
+      accuracy: options.accuracy || Location.Accuracy.Balanced,
+      mayShowUserSettingsDialog: true,
+    });
+  } catch (err) {
+    throw new LocationServiceError(
+      err?.message || 'Sinyal GPS belum tersedia. Coba di area terbuka atau pilih lokasi secara manual.',
+      LOCATION_ERROR_CODES.POSITION_UNAVAILABLE
+    );
+  }
 
-  const { latitude, longitude, accuracy } = position.coords;
-  return {
-    latitude,
-    longitude,
-    accuracy: Number.isFinite(accuracy) ? accuracy : null,
-    timestamp: position.timestamp || Date.now(),
-  };
+  const normalized = normalizeGpsPosition(position);
+  if (!normalized) {
+    throw new LocationServiceError(
+      'Koordinat GPS yang diterima perangkat tidak valid. Silakan coba lagi atau pilih titik manual.',
+      LOCATION_ERROR_CODES.POSITION_UNAVAILABLE
+    );
+  }
+
+  return normalized;
 }
 
 /**

@@ -5,17 +5,84 @@ import {
   CAMPUS_PRESETS,
   DEFAULT_CAMPUS_GEOFENCE,
   GEOFENCE_RADIUS_OPTIONS,
+  LOCATION_ERROR_CODES,
+  buildLocationErrorFallback,
   calculateGeofenceTransition,
+  classifyLocationPermission,
   createReverseGeocodeCache,
+  formatAccuracy,
+  formatCoordinate,
   formatGeocodedAddress,
   getBatteryOptimizationSettings,
   getDefaultHysteresisMeters,
   getReverseGeocodeCacheKey,
   haversineDistanceMeters,
   normalizeBatteryOptimizationConfig,
+  normalizeGpsPosition,
   parseGeofenceSettings,
   serializeGeofenceSettings,
 } from '../utils/locationMath.mjs';
+
+test('Week 11 Task 01 — Klasifikasi izin lokasi foreground dan fallback penolakan izin', () => {
+  const granted = classifyLocationPermission({ granted: true, canAskAgain: true, status: 'granted' });
+  assert.equal(granted.granted, true);
+  assert.equal(granted.code, null);
+  assert.equal(granted.needsSettings, false);
+
+  const deniedCanAsk = classifyLocationPermission({ granted: false, canAskAgain: true, status: 'denied' });
+  assert.equal(deniedCanAsk.granted, false);
+  assert.equal(deniedCanAsk.code, LOCATION_ERROR_CODES.PERMISSION_DENIED_CAN_ASK);
+  assert.equal(deniedCanAsk.needsSettings, false);
+  const fallbackCanAsk = buildLocationErrorFallback(deniedCanAsk);
+  assert.equal(fallbackCanAsk.isPermissionDenied, true);
+  assert.equal(fallbackCanAsk.canOpenSettings, false);
+  assert.ok(fallbackCanAsk.fallbackHint.length > 0);
+
+  const deniedPermanent = classifyLocationPermission({ granted: false, canAskAgain: false, status: 'denied' });
+  assert.equal(deniedPermanent.granted, false);
+  assert.equal(deniedPermanent.code, LOCATION_ERROR_CODES.PERMISSION_DENIED_PERMANENT);
+  assert.equal(deniedPermanent.needsSettings, true);
+  const fallbackPermanent = buildLocationErrorFallback(deniedPermanent);
+  assert.equal(fallbackPermanent.isPermissionDenied, true);
+  assert.equal(fallbackPermanent.canOpenSettings, true);
+
+  const gpsDisabled = buildLocationErrorFallback({
+    code: LOCATION_ERROR_CODES.SERVICES_DISABLED,
+    message: 'Layanan GPS nonaktif',
+  });
+  assert.equal(gpsDisabled.isPermissionDenied, false);
+  assert.equal(gpsDisabled.canOpenSettings, true);
+});
+
+test('Week 11 Task 01 — Normalisasi posisi GPS perangkat dan format presisi koordinat', () => {
+  const validPosition = normalizeGpsPosition({
+    coords: {
+      latitude: -7.94671234,
+      longitude: 112.61567891,
+      accuracy: 14.6,
+    },
+    timestamp: 1796090554000,
+  });
+  assert.deepEqual(validPosition, {
+    latitude: -7.94671234,
+    longitude: 112.61567891,
+    accuracy: 14.6,
+    timestamp: 1796090554000,
+  });
+  assert.equal(formatCoordinate(validPosition.latitude), '-7.946712');
+  assert.equal(formatCoordinate(validPosition.longitude), '112.615679');
+  assert.equal(formatAccuracy(validPosition.accuracy), '±15 meter (Sangat Baik)');
+
+  const invalidAccuracy = normalizeGpsPosition({
+    coords: { latitude: -7.95, longitude: 112.61, accuracy: -5 },
+    timestamp: 1796090554000,
+  });
+  assert.equal(invalidAccuracy.accuracy, null);
+  assert.equal(formatAccuracy(invalidAccuracy.accuracy), 'Tidak tersedia');
+
+  assert.equal(normalizeGpsPosition(null), null);
+  assert.equal(normalizeGpsPosition({ coords: { latitude: 120, longitude: 112.61 } }), null);
+});
 
 test('Week 11 Task 03 — Default kampus geofence (-7.9467, 112.6156) dan pilihan radius 150/300/500m', () => {
   assert.equal(DEFAULT_CAMPUS_GEOFENCE.latitude, -7.9467);

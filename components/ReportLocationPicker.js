@@ -4,7 +4,7 @@ import MapView, { Marker } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { theme } from '../theme';
 import { formatGeocodedAddress, getCurrentLocationWithAddress, reverseGeocodeCoordinates } from '../services/location';
-import { hasValidCoordinates } from '../utils/locationMath';
+import { buildLocationErrorFallback, formatAccuracy, formatCoordinate, hasValidCoordinates } from '../utils/locationMath';
 
 const DEFAULT_REGION = {
   latitude: -7.9666,
@@ -104,7 +104,10 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
       mapRef.current?.animateToRegion({ ...next, latitudeDelta: 0.012, longitudeDelta: 0.012 }, 450);
       if (result.geocodingWarning) setError(result.geocodingWarning);
     } catch (locationError) {
-      if (sequence === geocodeSequence.current) setError(locationError?.message || 'Lokasi perangkat tidak dapat diambil.');
+      if (sequence === geocodeSequence.current) {
+        const fallback = buildLocationErrorFallback(locationError);
+        setError(`${fallback.message} Anda tetap dapat mengetuk peta untuk memilih titik secara manual.`);
+      }
     } finally {
       if (sequence === geocodeSequence.current) setResolving(false);
     }
@@ -115,7 +118,7 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
       setError('Pilih titik pada peta terlebih dahulu.');
       return;
     }
-    const readableAddress = address || `Koordinat ${coordinate.latitude.toFixed(6)}, ${coordinate.longitude.toFixed(6)}`;
+    const readableAddress = address || `Koordinat ${formatCoordinate(coordinate.latitude)}, ${formatCoordinate(coordinate.longitude)}`;
     geocodeSequence.current += 1;
     onSelect?.({
       latitude: coordinate.latitude,
@@ -168,9 +171,9 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
           <Text style={styles.panelTitle}>Titik yang dipilih</Text>
           {hasValidCoordinates(coordinate) ? (
             <>
-              <Text style={styles.coordinate}>Lat: {coordinate.latitude.toFixed(6)}  •  Lng: {coordinate.longitude.toFixed(6)}</Text>
+              <Text style={styles.coordinate}>Lat: {formatCoordinate(coordinate.latitude)}°  •  Lng: {formatCoordinate(coordinate.longitude)}°</Text>
               <Text style={styles.address}>{resolving ? 'Mencari alamat...' : address || 'Alamat belum tersedia; koordinat tetap akan disimpan.'}</Text>
-              {Number.isFinite(accuracy) ? <Text style={styles.accuracy}>Akurasi GPS: ±{Math.round(accuracy)} meter</Text> : null}
+              {Number.isFinite(accuracy) ? <Text style={styles.accuracy}>Toleransi Akurasi GPS: {formatAccuracy(accuracy)}</Text> : null}
             </>
           ) : <Text style={styles.subtitle}>Belum ada titik dipilih.</Text>}
           {!!error && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}

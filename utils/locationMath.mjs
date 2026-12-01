@@ -576,3 +576,107 @@ export function getBatteryOptimizationSettings() {
     hysteresisMaxMeters: BATTERY_OPTIMIZATION_BOUNDS.hysteresisMaxMeters,
   };
 }
+
+export const LOCATION_ERROR_CODES = {
+  SERVICES_DISABLED: 'LOCATION_SERVICES_DISABLED',
+  PERMISSION_DENIED_CAN_ASK: 'PERMISSION_DENIED_CAN_ASK',
+  PERMISSION_DENIED_PERMANENT: 'PERMISSION_DENIED_PERMANENT',
+  POSITION_UNAVAILABLE: 'POSITION_UNAVAILABLE',
+};
+
+const LOCATION_FALLBACK_CONFIG = {
+  [LOCATION_ERROR_CODES.SERVICES_DISABLED]: {
+    canOpenSettings: true,
+    fallbackHint: 'Aktifkan layanan GPS perangkat melalui Pengaturan, atau isi lokasi secara manual / pilih titik pada peta.',
+  },
+  [LOCATION_ERROR_CODES.PERMISSION_DENIED_CAN_ASK]: {
+    canOpenSettings: false,
+    fallbackHint: 'Tekan tombol GPS lagi untuk mengizinkan akses lokasi, atau gunakan input lokasi manual / pilih titik di peta.',
+  },
+  [LOCATION_ERROR_CODES.PERMISSION_DENIED_PERMANENT]: {
+    canOpenSettings: true,
+    fallbackHint: 'Buka Pengaturan aplikasi untuk mengizinkan lokasi, atau pilih titik lokasi secara manual di peta.',
+  },
+  [LOCATION_ERROR_CODES.POSITION_UNAVAILABLE]: {
+    canOpenSettings: false,
+    fallbackHint: 'Pastikan sinyal GPS tersedia di area terbuka, atau pilih titik lokasi secara manual di peta.',
+  },
+};
+
+/**
+ * Klasifikasikan hasil Location.requestForegroundPermissionsAsync() secara seragam.
+ */
+export function classifyLocationPermission(permission) {
+  const granted = Boolean(permission?.granted || permission?.status === 'granted');
+  if (granted) {
+    return {
+      granted: true,
+      canAskAgain: permission?.canAskAgain !== false,
+      status: permission?.status || 'granted',
+      code: null,
+      needsSettings: false,
+      message: '',
+    };
+  }
+
+  const canAskAgain = permission?.canAskAgain !== false;
+  return {
+    granted: false,
+    canAskAgain,
+    status: permission?.status || 'denied',
+    code: canAskAgain
+      ? LOCATION_ERROR_CODES.PERMISSION_DENIED_CAN_ASK
+      : LOCATION_ERROR_CODES.PERMISSION_DENIED_PERMANENT,
+    needsSettings: !canAskAgain,
+    message: canAskAgain
+      ? 'Izin lokasi belum diberikan. Izinkan TemuBarang mengakses lokasi saat aplikasi digunakan.'
+      : 'Izin lokasi ditolak permanen. Aktifkan izin lokasi TemuBarang melalui Pengaturan perangkat.',
+  };
+}
+
+/**
+ * Normalisasi objek posisi dari Location.getCurrentPositionAsync() tanpa nilai hardcode.
+ */
+export function normalizeGpsPosition(position) {
+  const coords = position?.coords;
+  if (!hasValidCoordinates(coords)) return null;
+
+  const latitude = Number(coords.latitude);
+  const longitude = Number(coords.longitude);
+  const rawAccuracy = coords.accuracy;
+  const accuracy = isValidAccuracy(rawAccuracy) ? Number(rawAccuracy) : null;
+  const timestamp = Number.isFinite(Number(position?.timestamp)) && Number(position.timestamp) > 0
+    ? Number(position.timestamp)
+    : Date.now();
+
+  return {
+    latitude,
+    longitude,
+    accuracy,
+    timestamp,
+  };
+}
+
+/**
+ * Bangun pesan fallback ramah pengguna ketika akses GPS ditolak atau gagal.
+ */
+export function buildLocationErrorFallback(error) {
+  const code = error?.code || null;
+  const config = LOCATION_FALLBACK_CONFIG[code] || {
+    canOpenSettings: false,
+    fallbackHint: 'Anda tetap dapat mengetik lokasi secara manual atau memilih titik pada peta.',
+  };
+  const message = typeof error?.message === 'string' && error.message.trim()
+    ? error.message.trim()
+    : 'Lokasi perangkat tidak dapat diambil.';
+
+  return {
+    code,
+    message,
+    canOpenSettings: Boolean(config.canOpenSettings),
+    fallbackHint: config.fallbackHint,
+    isPermissionDenied:
+      code === LOCATION_ERROR_CODES.PERMISSION_DENIED_CAN_ASK ||
+      code === LOCATION_ERROR_CODES.PERMISSION_DENIED_PERMANENT,
+  };
+}

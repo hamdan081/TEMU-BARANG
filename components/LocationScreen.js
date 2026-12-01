@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -22,9 +23,11 @@ import {
   reverseGeocodeCoordinates,
 } from '../services/location';
 import {
+  buildLocationErrorFallback,
   calculateBoundingRegion,
   calculateGeofenceTransition,
   CAMPUS_PRESETS,
+  classifyLocationPermission,
   DEFAULT_CAMPUS_GEOFENCE,
   formatAccuracy,
   formatCoordinate,
@@ -35,6 +38,7 @@ import {
   getMarkerPinColor,
   hasValidCoordinates,
   haversineDistanceMeters,
+  LOCATION_ERROR_CODES,
   parseGeofenceSettings,
   serializeGeofenceSettings,
 } from '../utils/locationMath';
@@ -100,6 +104,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
   const [currentLocation, setCurrentLocation] = useState(null);
   const [locationLoading, setLocationLoading] = useState(false);
   const [locationError, setLocationError] = useState('');
+  const [locationFallback, setLocationFallback] = useState(null);
 
   // State peta & camera position (Task 2)
   const [mapReady, setMapReady] = useState(false);
@@ -294,6 +299,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
   const captureCurrentLocation = useCallback(async () => {
     setLocationLoading(true);
     setLocationError('');
+    setLocationFallback(null);
     try {
       const result = await getCurrentLocationWithAddress();
       if (!isMountedRef.current) return null;
@@ -304,9 +310,16 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       return result;
     } catch (error) {
       if (isMountedRef.current) {
-        const message = error?.message || 'Lokasi perangkat tidak dapat diambil.';
-        setLocationError(message);
-        Alert.alert('Lokasi Tidak Tersedia', message);
+        const fallback = buildLocationErrorFallback(error);
+        setLocationError(fallback.message);
+        setLocationFallback(fallback);
+        const buttons = fallback.canOpenSettings
+          ? [
+              { text: 'Buka Pengaturan', onPress: () => Linking.openSettings().catch(() => {}) },
+              { text: 'Tutup', style: 'cancel' },
+            ]
+          : [{ text: 'Mengerti' }];
+        Alert.alert('Lokasi Tidak Tersedia', `${fallback.message}\n\n${fallback.fallbackHint}`, buttons);
       }
       return null;
     } finally {
@@ -658,14 +671,24 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       const serviceEnabled = await isLocationServiceEnabled();
       if (!isMountedRef.current || sessionId !== trackingSessionRef.current) return;
       if (!serviceEnabled) {
-        Alert.alert('GPS Tidak Aktif', 'Layanan GPS/lokasi pada perangkat tidak aktif. Mohon aktifkan GPS perangkat Anda terlebih dahulu.');
+        const fallback = buildLocationErrorFallback({
+          code: LOCATION_ERROR_CODES.SERVICES_DISABLED,
+          message: 'Layanan GPS/lokasi pada perangkat tidak aktif. Mohon aktifkan GPS perangkat Anda terlebih dahulu.',
+        });
+        setLocationError(fallback.message);
+        setLocationFallback(fallback);
+        Alert.alert('GPS Tidak Aktif', `${fallback.message}\n\n${fallback.fallbackHint}`);
         return;
       }
 
       const permission = await Location.requestForegroundPermissionsAsync();
       if (!isMountedRef.current || sessionId !== trackingSessionRef.current) return;
-      if (!permission.granted) {
-        Alert.alert('Izin Lokasi Ditolak', 'Izin lokasi diperlukan untuk memantau area. Izinkan TemuBarang mengakses lokasi saat aplikasi digunakan.');
+      const classified = classifyLocationPermission(permission);
+      if (!classified.granted) {
+        const fallback = buildLocationErrorFallback(classified);
+        setLocationError(fallback.message);
+        setLocationFallback(fallback);
+        Alert.alert('Izin Lokasi Ditolak', `${fallback.message}\n\n${fallback.fallbackHint}`);
         return;
       }
 
@@ -1176,7 +1199,16 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       {/* ============================================================== */}
       {/* TASK 1: GPS LOCATION SENSOR & COORDINATE DISPLAY               */}
       {/* ============================================================== */}
-      <InfoCard title="Task 1 — GPS Location Perangkat">
+      <InfoCard
+        title="Task 1 — GPS Location Perangkat"
+        badge={
+          hasValidCoordinates(currentLocation)
+            ? 'GPS Terhubung'
+            : locationFallback?.isPermissionDenied
+            ? 'Izin Ditolak'
+            : 'Balanced Mode'
+        }
+      >
         <Text style={styles.bodyText}>
           Ambil koordinat perangkat aktual menggunakan Location API (expo-location) dengan akurasi Balanced.
         </Text>
@@ -1184,16 +1216,16 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           <View style={styles.coordinateBox}>
             <View style={styles.coordinateGrid}>
               <View style={styles.coordCol}>
-                <Text style={styles.coordinateLabel}>Latitude</Text>
-                <Text style={styles.coordinateValue}>{formatCoordinate(currentLocation.latitude)}</Text>
+                <Text style={styles.coordinateLabel}>Latitude (Desimal)</Text>
+                <Text style={styles.coordinateValue}>{formatCoordinate(currentLocation.latitude)}°</Text>
               </View>
               <View style={styles.coordDivider} />
               <View style={styles.coordCol}>
-                <Text style={styles.coordinateLabel}>Longitude</Text>
-                <Text style={styles.coordinateValue}>{formatCoordinate(currentLocation.longitude)}</Text>
+                <Text style={styles.coordinateLabel}>Longitude (Desimal)</Text>
+                <Text style={styles.coordinateValue}>{formatCoordinate(currentLocation.longitude)}°</Text>
               </View>
             </View>
-            <Text style={styles.coordinateLabel}>Akurasi GPS</Text>
+            <Text style={styles.coordinateLabel}>Toleransi Akurasi GPS</Text>
             <Text style={styles.coordinateValue}>
               {formatAccuracy(currentLocation.accuracy)}
             </Text>
@@ -1208,7 +1240,12 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         {locationError ? (
           <View style={styles.errorBox}>
             <Ionicons name="warning-outline" size={16} color={theme.colors.danger} style={{ marginRight: 6 }} />
-            <Text style={styles.errorText}>{locationError}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.errorText}>{locationError}</Text>
+              {locationFallback?.fallbackHint ? (
+                <Text style={styles.fallbackHintText}>{locationFallback.fallbackHint}</Text>
+              ) : null}
+            </View>
           </View>
         ) : null}
 
@@ -1219,6 +1256,14 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             disabled={locationLoading}
             icon="navigate-outline"
           />
+          {locationFallback?.canOpenSettings && (
+            <ActionButton
+              title="Buka Pengaturan Izin Lokasi"
+              onPress={() => Linking.openSettings().catch(() => {})}
+              secondary
+              icon="settings-outline"
+            />
+          )}
           {hasValidCoordinates(currentLocation) && (
             <ActionButton
               title="Pusatkan Peta ke Saya"
@@ -1724,8 +1769,9 @@ const styles = StyleSheet.create({
   spinner: { marginTop: 8 },
 
   // Errors & Alerts
-  errorBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.dangerSoft, borderRadius: 10, padding: 9, marginVertical: 6 },
-  errorText: { flex: 1, color: theme.colors.danger, fontSize: 11, lineHeight: 16 },
+  errorBox: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: theme.colors.dangerSoft, borderRadius: 10, padding: 10, marginVertical: 6 },
+  errorText: { color: theme.colors.danger, fontSize: 11, fontWeight: '700', lineHeight: 16 },
+  fallbackHintText: { color: '#64748B', fontSize: 10.5, lineHeight: 15, marginTop: 4 },
   successText: { color: theme.colors.success, fontSize: 11, lineHeight: 18, marginTop: 7, backgroundColor: theme.colors.successSoft, padding: 9, borderRadius: 10 },
   hint: { color: '#8390A2', fontSize: 10, lineHeight: 17, marginTop: 7 },
 
