@@ -1,13 +1,20 @@
 /**
- * TemuBarang — project terpadu Mobile Programming Week 1–7, Week 9, dan Week 10.
+ * TemuBarang — project terpadu Mobile Programming Week 1–7 dan Week 9–12.
  * Week 1–3: perancangan aplikasi, React Native UI, autentikasi dan keamanan sesi.
  * Week 4–5: Barang DTO, REST API, JWT, protected endpoint, refresh token dan logout.
  * Week 6: error state, loading, retry dan penanganan koneksi offline.
  * Week 7: sensor gerak untuk fitur keamanan meja.
+ * Week 11: registrasi Expo Push Token, pengiriman push dari backend, dan respons tap notifikasi.
+ * Week 12: global state dengan Context API, preferensi persisten, dan AppState lifecycle.
  * Week 9: GET, POST, PATCH, loading, error handling dan refresh pada laporan barang.
  * Week 10: GPS, peta laporan, reverse geocoding, geofencing dan optimasi baterai.
  */
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import useAppLifecycle from './hooks/useAppLifecycle';
+import { getDisplayNameForUser } from './utils/preferences.mjs';
+import { getAppStateLabel } from './utils/appLifecycle.mjs';
+import * as Notifications from 'expo-notifications';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from './theme';
 import {
@@ -32,6 +39,18 @@ import {getCurrentLocationWithAddress} from './services/location';
 import {categories,handlingStatuses,reportTypes} from './models/Barang';
 import {API_BASE_URL,ApiError,registerUser,loginWithAPI,getProfile,logoutAPI,fetchBarang,createBarang,claimFoundBarang,updateBarang,deleteBarang,reportBarang,markReturned,uploadPhoto,resolveImageUrl,refreshAccessToken,setApiBaseUrl,getApiBaseUrl,getAutoDetectedHost} from './services/api';
 import {clearSession,getToken,saveSession,savePreference,getPreference,saveApiUrl,getSavedApiUrl} from './storage/session';
+import {registerForPushNotifications,syncSavedPushRegistration,sendTestPushNotification} from './services/notifications';
+
+if (Platform.OS !== 'web') {
+ Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+   shouldShowBanner: true,
+   shouldShowList: true,
+   shouldPlaySound: true,
+   shouldSetBadge: false,
+  }),
+ });
+}
 
 const primary=theme.colors.primary;
 const blankForm={nama:'',kategori:'Elektronik',lokasi:'',deskripsi:'',jenisLaporan:'Hilang',image:'',verificationSecret:'',latitude:null,longitude:null,accuracy:null,alamat:''};
@@ -62,8 +81,8 @@ function StatusMessage({message,error=false}){
  if(!message)return null;
  return <Text accessibilityLiveRegion="polite" style={[styles.message,error?styles.error:styles.success]}>{message}</Text>;
 }
-function Choice({label,selected,onPress}){
- return <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected}} style={[styles.choice,selected&&styles.choiceOn]}><Text style={[styles.choiceText,selected&&styles.choiceTextOn]}>{label}</Text></Pressable>;
+function Choice({label,selected,onPress,disabled=false}){
+ return <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected,disabled}} style={[styles.choice,selected&&styles.choiceOn,disabled&&styles.disabled]}><Text style={[styles.choiceText,selected&&styles.choiceTextOn]}>{label}</Text></Pressable>;
 }
 
 function getFollowUpInfo(item,currentUserId){
@@ -151,11 +170,11 @@ function EmptyStateView({title='Belum Ada Barang',message='Belum ada laporan bar
  </View>;
 }
 
-export default function App(){
+function AppContent(){
  const {width}=useWindowDimensions();
+ const {authUser,setAuthUser,displayName,setDisplayName}=useAuth();
  const wide=width>=760;
  const [screen,setScreen]=useState('login');
- const [authUser,setAuthUser]=useState(null);
  const [booting,setBooting]=useState(true);
  const [busy,setBusy]=useState(false);
  const [locationBusy,setLocationBusy]=useState(false);
@@ -184,10 +203,22 @@ export default function App(){
  const [claimAnswer,setClaimAnswer]=useState('');
  const [authForm,setAuthForm]=useState({name:'',email:'',password:'',confirm:''});
  const [compactMode,setCompactMode]=useState(false);
+ const [displayNameDraft,setDisplayNameDraft]=useState('');
+ const [preferenceBusy,setPreferenceBusy]=useState(false);
  const [showSettings,setShowSettings]=useState(false);
  const [customApiUrl,setCustomApiUrl]=useState(getApiBaseUrl()||'');
  const [testingConnection,setTestingConnection]=useState(false);
  const [testStatus,setTestStatus]=useState('');
+ const [pushStatus,setPushStatus]=useState('Belum diaktifkan');
+ const [pushBusy,setPushBusy]=useState(false);
+ const [pushError,setPushError]=useState('');
+ const pendingNotificationRef=useRef(null);
+ const handledNotificationIdsRef=useRef(new Set());
+
+ // Draft mengikuti nama global ketika akun dipulihkan atau berganti.
+ useEffect(() => {
+  setDisplayNameDraft(displayName || authUser?.name || '');
+ }, [displayName, authUser?.name]);
 
  useEffect(() => {
   // Week 6 Task 03: Listener status koneksi jaringan via NetInfo
@@ -298,6 +329,19 @@ export default function App(){
   }
  },[guarded]);
 
+ // Week 12 Task 03: ketika aplikasi kembali ke foreground, sinkronkan daftar laporan
+ // jika pengguna sudah login dan perangkat sedang online.
+ const refreshOnForeground=useCallback(async()=>{
+  if(!authenticated||loadingItems)return;
+  try{
+   const networkState=await NetInfo.fetch();
+   const online=Boolean(networkState.isConnected&&networkState.isInternetReachable!==false);
+   setIsOnline(online);
+   if(online)await refreshItems();
+  }catch{}
+ },[authenticated,loadingItems,refreshItems]);
+ const {appState}=useAppLifecycle({onForeground:refreshOnForeground});
+
  // Week 6 Task 02 & Task 03: Retry mechanism dengan pencegahan request ganda dan pengecekan koneksi
  const handleRetry=useCallback(async()=>{
   if(loadingItems)return; // Cegah request ganda (TEST 08)
@@ -344,7 +388,10 @@ export default function App(){
    setCompactMode(Boolean(preferences.compactMode));
    const validUser = await checkSession();
    if (validUser) {
+    const restoredDisplayName=getDisplayNameForUser(preferences,validUser);
     setAuthUser(validUser);
+    setDisplayName(restoredDisplayName);
+    setDisplayNameDraft(restoredDisplayName);
     setScreen('home');
    } else {
     setAuthUser(null);
@@ -370,6 +417,88 @@ export default function App(){
   refreshItems({signal:controller.signal});
   return ()=>controller.abort();
  },[authenticated,refreshItems]);
+ // Week 11 Task 01: daftarkan ulang token yang pernah disetujui tanpa meminta izin berulang.
+ useEffect(() => {
+  if (!authenticated) {
+   setPushStatus('Belum diaktifkan');
+   return undefined;
+  }
+  let active = true;
+  syncSavedPushRegistration().then(result => {
+   if (!active) return;
+   setPushStatus(result.status === 'registered' ? 'Aktif' : result.status === 'permission-denied' ? 'Izin notifikasi tidak aktif' : 'Belum diaktifkan');
+  }).catch(() => {
+   if (active) setPushStatus('Belum tersinkronisasi');
+  });
+  return () => { active = false; };
+ }, [authenticated]);
+
+ // Week 11 Task 03: respons tap membuka laporan yang ditunjuk payload; initial response menangani cold start.
+ const handleNotificationData = useCallback(async data => {
+  if (!data || typeof data !== 'object') return;
+  if (!authUser) {
+   pendingNotificationRef.current = data;
+   return;
+  }
+  if (data.recipientUserId && Number(data.recipientUserId) !== Number(authUser.id)) return;
+  if (data.type === 'push_test') {
+   setScreen('home');
+   setMessage('Notifikasi uji dari backend berhasil dibuka.');
+   return;
+  }
+  if (!['barang_match','claim_update','return_completed'].includes(data.type)) return;
+  const targetId = Number(data.barangId);
+  if (!Number.isInteger(targetId) || targetId <= 0) return;
+  try {
+   const latestItems = await refreshItems();
+   const target = latestItems.find(item => Number(item.id) === targetId);
+   if (target) {
+    setSelected(target);
+    setScreen('detail');
+    setError('');
+    setMessage('Laporan dibuka dari notifikasi TemuBarang.');
+   } else {
+    setScreen('list');
+    setMessage('Laporan dari notifikasi tidak ditemukan atau sudah tidak tersedia.');
+   }
+  } catch {
+   setScreen('list');
+   setError('Tidak dapat membuka laporan dari notifikasi. Periksa koneksi dan coba lagi.');
+  }
+ }, [authUser, refreshItems]);
+
+ const handleNotificationResponse = useCallback(async response => {
+  const identifier = response?.notification?.request?.identifier;
+  if (identifier && handledNotificationIdsRef.current.has(identifier)) return;
+  if (identifier) handledNotificationIdsRef.current.add(identifier);
+  const data = response?.notification?.request?.content?.data;
+  await handleNotificationData(data);
+  Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+ }, [handleNotificationData]);
+
+ useEffect(() => {
+  if (Platform.OS === 'web') return undefined;
+  const receivedSubscription = Notifications.addNotificationReceivedListener(notification => {
+   const data = notification?.request?.content?.data;
+   if (data?.type === 'barang_match') setMessage('Ada kemungkinan barang cocok dengan laporan kehilanganmu. Ketuk notifikasi untuk melihat detail.');
+  });
+  const responseSubscription = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
+  Notifications.getLastNotificationResponseAsync().then(response => {
+   if (response) handleNotificationResponse(response);
+  }).catch(() => {});
+  return () => {
+   receivedSubscription.remove();
+   responseSubscription.remove();
+  };
+ }, [handleNotificationResponse]);
+
+ useEffect(() => {
+  if (authenticated && pendingNotificationRef.current) {
+   const pending = pendingNotificationRef.current;
+   pendingNotificationRef.current = null;
+   handleNotificationData(pending);
+  }
+ }, [authenticated, handleNotificationData]);
 
  const changeAuth=(key,value)=>{setAuthForm(current=>({...current,[key]:value}));setError('');};
  const handleSaveApiUrl=async()=>{
@@ -427,8 +556,13 @@ export default function App(){
    const result=await loginWithAPI(authForm.email.trim().toLowerCase(),authForm.password);
    if(!result.access_token||!result.user)throw new Error('Server tidak memberikan token dan profil yang valid.');
    await saveSession(result.access_token,result.user,result.refresh_token);
+   const preferences=await getPreference();
+   const nextDisplayName=getDisplayNameForUser(preferences,result.user);
    setAuthForm({name:'',email:'',password:'',confirm:''});
-   setAuthUser(result.user);setScreen('home');
+   setAuthUser(result.user);
+   setDisplayName(nextDisplayName);
+   setDisplayNameDraft(nextDisplayName);
+   setScreen('home');
   }catch(e){setError(e.message||'Login gagal.');}finally{setBusy(false);}
  };
  // Week 5 Task 03: Demonstrasi pembaruan access token secara manual di profil
@@ -440,6 +574,65 @@ export default function App(){
    Alert.alert('Sukses Refresh Token','Access token baru berhasil diterbitkan server dan disimpan di Expo SecureStore.');
   }catch(e){setError(e.message||'Gagal memperbarui token.');}finally{setBusy(false);}
  };
+ // Week 11 Task 01 & 02: opt-in izin perangkat dan pengiriman notifikasi uji dari backend.
+ const handlePushAction = async () => {
+  setPushBusy(true);setPushError('');
+  try {
+   if (pushStatus === 'Aktif') {
+    const result = await sendTestPushNotification();
+    Alert.alert('Notifikasi Uji Dikirim', `${result.message || 'Backend telah mengirim notifikasi.'}\nPerangkat terdaftar: ${result.registeredDevices || 0}`);
+   } else {
+    const result = await registerForPushNotifications({ requestPermission: true });
+    if (result.status === 'registered') {
+     setPushStatus('Aktif');
+     Alert.alert('Notifikasi Aktif', 'Perangkat berhasil didaftarkan. TemuBarang akan mengirim notifikasi saat ada laporan yang mungkin cocok.');
+    } else if (result.status === 'permission-denied') {
+     setPushStatus('Izin notifikasi ditolak');
+     setPushError(result.canAskAgain === false ? 'Izin ditolak permanen. Aktifkan notifikasi TemuBarang melalui pengaturan perangkat.' : 'Izin notifikasi belum diberikan. Kamu dapat mencoba lagi.');
+    } else if (result.status === 'missing-project-id') {
+     setPushError('EAS Project ID belum dikonfigurasi. Jalankan `eas project:init`, lalu isi EXPO_PUBLIC_EAS_PROJECT_ID pada file .env dan buat development build.');
+    } else {
+     setPushError('Push Notification memerlukan perangkat fisik Android atau iOS.');
+    }
+   }
+  } catch (notificationError) {
+   setPushError(notificationError?.message || 'Gagal mengaktifkan Push Notification.');
+  } finally { setPushBusy(false); }
+ };
+
+ // Week 12 Task 01: ubah satu nilai global yang dipakai Header/Home, Profile, dan Settings.
+ // Nama ini hanya preferensi tampilan perangkat, tidak mengubah nama akun di backend.
+ const handleSaveDisplayName=async()=>{
+  const nextName=displayNameDraft.trim().slice(0,60);
+  if(!nextName){setError('Nama tampilan tidak boleh kosong.');return;}
+  setPreferenceBusy(true);setError('');
+  try{
+   const currentPreferences=await getPreference();
+   await savePreference({
+    ...currentPreferences,
+    compactMode,
+    displayName:nextName,
+    displayNameUserId:authUser?.id??null,
+   });
+   setDisplayName(nextName);
+   setMessage('Nama tampilan tersimpan dan diperbarui di Beranda, Profil, serta Pengaturan.');
+  }catch{setError('Gagal menyimpan nama tampilan. Silakan coba lagi.');}
+  finally{setPreferenceBusy(false);}
+ };
+
+ // Week 12 Task 02: simpan preferensi dan perbarui UI setelah AsyncStorage berhasil ditulis.
+ const handleToggleCompactMode=async()=>{
+  const next=!compactMode;
+  setPreferenceBusy(true);setError('');
+  try{
+   const currentPreferences=await getPreference();
+   await savePreference({...currentPreferences,compactMode:next});
+   setCompactMode(next);
+   setMessage(`Mode ringkas ${next?'diaktifkan':'dinonaktifkan'} dan tersimpan.`);
+  }catch{setError('Gagal menyimpan preferensi tampilan. Silakan coba lagi.');}
+  finally{setPreferenceBusy(false);}
+ };
+
  // Week 5 Task 03: Session Management (logout)
  const logout = async () => {
   setBusy(true);
@@ -685,9 +878,9 @@ export default function App(){
    </Modal>
   </SafeAreaView>;
  }
- const activeTab=['home','list','report','map'].includes(screen)?screen:['more','followup','sensor','profile'].includes(screen)?'more':screen==='detail'||screen==='verify'||screen==='status'?'list':'home';
+ const activeTab=['home','list','report','map'].includes(screen)?screen:['more','followup','sensor','profile','settings'].includes(screen)?'more':screen==='detail'||screen==='verify'||screen==='status'?'list':'home';
  return <SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
-  <Header userName={authUser?.name}/>
+  <Header/>
   {!isOnline && (
    <View style={styles.offlineBanner} accessibilityRole="alert" accessibilityLiveRegion="polite">
     <Text style={styles.offlineBannerText}>📡 Mode Offline — Tidak ada koneksi internet. Periksa koneksi Anda.</Text>
@@ -932,19 +1125,47 @@ export default function App(){
      {screen==='sensor'&&<SensorScreen onReportLost={()=>startReport('Hilang')}/>}
      {screen==='more'&&<>
       <Text style={styles.heading} accessibilityRole="header">Menu Lainnya</Text><Text style={styles.muted}>Akses fitur pendukung dan pengaturan akun TemuBarang.</Text>
-      {[{key:'followup',icon:'git-merge',title:'Tindak Lanjut Laporan',description:'Pantau pencocokan, verifikasi, dan pengembalian barang.'},{key:'sensor',icon:'shield-checkmark-outline',title:'Pengaman Meja',description:'Aktifkan sensor gerak dan alarm getar untuk menjaga barang.'},{key:'profile',icon:'person-circle-outline',title:'Profil & Pengaturan',description:'Kelola preferensi aplikasi dan sesi akun.'}].map(entry=><Pressable key={entry.key} onPress={()=>navigate(entry.key)} style={styles.moreMenuCard}><View style={styles.moreMenuIconWrap}><Ionicons name={entry.icon} size={22} color={primary}/></View><View style={{flex:1}}><Text style={styles.moreMenuTitle}>{entry.title}</Text><Text style={styles.moreMenuDescription}>{entry.description}</Text></View><Ionicons name="chevron-forward" size={18} color="#9AA6B5"/></Pressable>)}
+      {[{key:'followup',icon:'git-merge',title:'Tindak Lanjut Laporan',description:'Pantau pencocokan, verifikasi, dan pengembalian barang.'},{key:'sensor',icon:'shield-checkmark-outline',title:'Pengaman Meja',description:'Aktifkan sensor gerak dan alarm getar untuk menjaga barang.'},{key:'profile',icon:'person-circle-outline',title:'Profil & Notifikasi',description:'Lihat profil akun dan kelola Push Notification.'},{key:'settings',icon:'settings-outline',title:'Pengaturan Aplikasi',description:'Kelola preferensi tersimpan dan lihat status lifecycle.'}].map(entry=><Pressable key={entry.key} onPress={()=>navigate(entry.key)} style={styles.moreMenuCard}><View style={styles.moreMenuIconWrap}><Ionicons name={entry.icon} size={22} color={primary}/></View><View style={{flex:1}}><Text style={styles.moreMenuTitle}>{entry.title}</Text><Text style={styles.moreMenuDescription}>{entry.description}</Text></View><Ionicons name="chevron-forward" size={18} color="#9AA6B5"/></Pressable>)}
      </>}
      {screen==='profile'&&<>
       <Text style={styles.heading} accessibilityRole="header">Profil</Text>
-      <View style={styles.profile}><Text style={styles.detailName}>{authUser.name}</Text><Text style={styles.muted}>{authUser.email}</Text></View>
-      <Text style={styles.label}>Preferensi tersimpan (AsyncStorage)</Text>
-      <Choice label={compactMode?'Mode ringkas: aktif':'Mode ringkas: nonaktif'} selected={compactMode} onPress={async()=>{
-       const next=!compactMode;try{await savePreference({compactMode:next});setCompactMode(next);}catch{setError('Gagal menyimpan preferensi.');}
-      }}/>
-      <Text style={styles.hint}>Mode ringkas menyimpan preferensi tampilan. Login menggunakan token server yang disimpan di SecureStore.</Text>
+      <View style={styles.profile}>
+       <Text style={styles.label}>Nama akun dari server</Text>
+       <Text style={styles.detailName}>{authUser?.name||'Mahasiswa'}</Text>
+       <Text style={styles.muted}>{authUser?.email}</Text>
+      </View>
+      <Text style={styles.label}>Nama tampilan global (Context API)</Text>
+      <Field label="Nama yang ditampilkan di aplikasi" value={displayNameDraft} onChangeText={setDisplayNameDraft} placeholder="Masukkan nama tampilan"/>
+      <UIButton title={preferenceBusy?'Menyimpan...':'Simpan Nama Tampilan'} secondary disabled={preferenceBusy} loading={preferenceBusy} onPress={handleSaveDisplayName}/>
+      <Text style={styles.hint}>Nama tampilan dibagikan melalui AuthContext ke Beranda dan Pengaturan. Perubahan ini hanya mengubah tampilan pada perangkat ini, bukan nama akun di server.</Text>
+      <UIButton title="Buka Pengaturan Aplikasi" outline onPress={()=>navigate('settings')}/>
+      <Text style={styles.label}>Push Notification (Week 11)</Text>
+      <Text style={styles.hint}>Status perangkat: {pushStatus}. Aktifkan notifikasi untuk menerima informasi ketika ada barang temuan yang mungkin cocok dengan laporan kehilanganmu.</Text>
+      <StatusMessage message={pushError} error/>
+      <UIButton title={pushBusy?'Memproses...':pushStatus==='Aktif'?'Kirim Notifikasi Uji':'Aktifkan Notifikasi'} secondary disabled={pushBusy} loading={pushBusy} onPress={handlePushAction}/>
       <StatusMessage message={error} error/>
       <UIButton title={busy?'Memproses...':'Simulasi Refresh Token'} outline disabled={busy} onPress={handleDemoRefresh}/>
       <UIButton title={busy?'Memproses...':'Keluar (Logout)'} danger disabled={busy} onPress={()=>Alert.alert('Konfirmasi Logout','Keluar dari akun TemuBarang?', [{text:'Batal',style:'cancel'},{text:'Keluar',style:'destructive',onPress:logout}])}/>
+     </>}
+     {screen==='settings'&&<>
+      <Text style={styles.heading} accessibilityRole="header">Pengaturan Aplikasi</Text>
+      <View style={styles.profile}>
+       <Text style={styles.label}>Global State · AuthContext</Text>
+       <Text style={styles.detailName}>{displayName||authUser?.name||'Mahasiswa'}</Text>
+       <Text style={styles.muted}>{authUser?.email}</Text>
+       <Text style={styles.hint}>Nama tampilan dan data akun dibaca dari sumber state bersama yang sama dengan Beranda dan Profil.</Text>
+      </View>
+      <Text style={styles.label}>Preferensi tersimpan · AsyncStorage</Text>
+      <Choice label={compactMode?'Mode ringkas: aktif':'Mode ringkas: nonaktif'} selected={compactMode} disabled={preferenceBusy} onPress={handleToggleCompactMode}/>
+      <Text style={styles.hint}>Preferensi mode ringkas dipulihkan ketika aplikasi dimulai kembali. Access Token dan Refresh Token tetap disimpan terpisah di SecureStore.</Text>
+      <Text style={styles.label}>App Lifecycle · React Native AppState</Text>
+      <View style={styles.profile}>
+       <Text style={styles.detailName}>{getAppStateLabel(appState)}</Text>
+       <Text style={styles.hint}>Saat aplikasi kembali ke foreground setelah background/inactive, TemuBarang memeriksa koneksi dan memperbarui daftar laporan jika pengguna sudah login.</Text>
+       <Text style={styles.hint}>Listener AppState dilepas saat komponen utama dibersihkan agar tidak terjadi listener ganda.</Text>
+      </View>
+      <StatusMessage message={message}/><StatusMessage message={error} error/>
+      <UIButton title="Kembali ke Profil" secondary onPress={()=>navigate('profile')}/>
      </>}
     </>)}
    </ScrollView>}
@@ -1099,3 +1320,9 @@ const styles=StyleSheet.create({
  moreMenuDescription:{fontSize:10,lineHeight:16,color:'#7A889B',marginTop:3},
  moreMenuArrow:{fontSize:22,fontWeight:'900',color:'#9AA6B5'},
 });
+
+
+// Week 12 Task 01: satu AuthProvider membungkus seluruh aplikasi.
+export default function App(){
+ return <AuthProvider><AppContent/></AuthProvider>;
+}

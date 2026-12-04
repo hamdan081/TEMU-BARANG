@@ -2,8 +2,11 @@ import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../theme';
+import { useAuth } from '../contexts/AuthContext';
 
-export default function Header({ userName }) {
+export default function Header() {
+  const { displayName, authUser } = useAuth();
+  const userName = displayName || authUser?.name || 'Mahasiswa';
   return (
     <View style={styles.root}>
       <View style={styles.inner} accessibilityRole="header">

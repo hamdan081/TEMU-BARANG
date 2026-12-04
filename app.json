@@ -44,6 +44,13 @@
         {
           "motionPermission": "TemuBarang menggunakan sensor gerak untuk mendeteksi pergeseran perangkat saat fitur Pengaman Meja diaktifkan."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "temubarang-updates",
+          "color": "#315CFF"
+        }
       ]
     ],
     "experiments": {

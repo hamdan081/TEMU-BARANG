@@ -36,14 +36,41 @@ console.log(`📡 IP Wi-Fi Terdeteksi: ${localIp}`);
 console.log(`🌐 Server Backend API : ${apiUrl}`);
 console.log('='.repeat(60));
 
-// 1. Sinkronkan .env secara otomatis
+// 1. Sinkronkan URL API tanpa menghapus EAS Project ID atau environment variable lain.
 const envPath = path.join(__dirname, '..', '.env');
-const envContent = `# Konfigurasi IPv4 LAN untuk Expo Go di HP\nEXPO_PUBLIC_API_BASE_URL=${apiUrl}\n`;
+let existingEnvContent = '';
+try {
+  existingEnvContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+} catch (e) {
+  console.warn('⚠️ Gagal membaca .env:', e.message);
+}
+const preservedEnvLines = existingEnvContent
+  .split(/\r?\n/)
+  .filter(line => !/^\s*EXPO_PUBLIC_API_BASE_URL\s*=/.test(line));
+const envContent = [...preservedEnvLines, `EXPO_PUBLIC_API_BASE_URL=${apiUrl}`]
+  .filter(line => line !== '')
+  .join('\n') + '\n';
 try {
   fs.writeFileSync(envPath, envContent, 'utf8');
-  console.log('✅ File .env berhasil disinkronkan ke IP Wi-Fi laptop.');
+  console.log('✅ URL API disinkronkan; konfigurasi EAS dan variabel lain tetap dipertahankan.');
 } catch (e) {
   console.warn('⚠️ Gagal memperbarui .env:', e.message);
+}
+
+// Muat .env ke proses backend. EXPO_PUBLIC_* dibaca oleh Expo CLI; EXPO_ACCESS_TOKEN
+// tetap hanya diberikan ke server Node dan tidak diekspos ke bundle aplikasi.
+const localEnv = {};
+for (const line of envContent.split(/\r?\n/)) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#')) continue;
+  const separator = trimmed.indexOf('=');
+  if (separator < 1) continue;
+  const key = trimmed.slice(0, separator).trim();
+  let value = trimmed.slice(separator + 1).trim();
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    value = value.slice(1, -1);
+  }
+  localEnv[key] = value;
 }
 
 const isWin = process.platform === 'win32';
@@ -53,6 +80,7 @@ console.log('📦 Memulai Server Backend...');
 const server = spawn('node', ['server/server.js'], {
   stdio: 'inherit',
   shell: isWin,
+  env: { ...localEnv, ...process.env },
 });
 
 // 3. Jalankan Expo Bundler

@@ -1,5 +1,5 @@
 /** TemuBarang classroom API. Uses Node.js built-ins plus Multer for multipart image upload; no external database required.
- * Development server for Week 4–5 (REST + DTO + JWT), Week 9 (async reports), and Week 10 (GPS metadata).
+ * Development server for Week 4–5 (REST + DTO + JWT), Week 9 (async reports), Week 10 (GPS metadata), and Week 11 (push notifications).
  * Production requires HTTPS, proper deployment/security reviews, and persistent database.
  */
 const http = require('node:http');
@@ -7,6 +7,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const multer = require('multer');
+
+const EXPO_PUSH_ENDPOINT = 'https://exp.host/--/api/v2/push/send';
+
+async function sendExpoPushMessages(messages) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  // Optional: aktifkan Enhanced Push Security dengan EXPO_ACCESS_TOKEN di environment backend.
+  if (process.env.EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`;
+  const response = await fetch(EXPO_PUSH_ENDPOINT, { method: 'POST', headers, body: JSON.stringify(messages) });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.errors?.[0]?.message || `Expo Push Service HTTP ${response.status}`);
+  return payload || {};
+}
 
 const initialBarang = [
   {id:1,nama:'Dompet Hitam',kategori:'Aksesoris',deskripsi:'Dompet hitam dengan jahitan di sudut kiri.',lokasi:'Gedung A',tanggal:'2026-10-12',image:'',jenisLaporan:'Hilang',status:'Belum Ditemukan',pelapor:'Tim Kampus',ownerId:0,verificationStatus:'Belum diverifikasi',verificationSecretHash:'temu-seed-1:ef1db4ac6820226782fdff9196fd5399d336890a69af09080017f382dabf2cbff07a34a77aaabaacf040f1a49d1a49afc8766739bd1b612887318610b7562909'},
@@ -61,7 +73,7 @@ const verifyPassword = (password, hashed) => {
   const [salt,hex] = hashed.split(':');
   try {return timingEqual(crypto.scryptSync(password,salt,64).toString('hex'),hex);} catch {return false;}
 };
-function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
+function createApp({dataDir=path.join(__dirname,'data'),secret,pushSender=sendExpoPushMessages}={}) {
   fs.mkdirSync(dataDir,{recursive:true});
   const uploadsDir = path.join(dataDir, 'uploads');
   fs.mkdirSync(uploadsDir, {recursive: true});
@@ -94,10 +106,11 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
   const signingSecret=secret || (fs.existsSync(secretFile)?fs.readFileSync(secretFile,'utf8'):crypto.randomBytes(48).toString('hex'));
   if(!secret && !fs.existsSync(secretFile)) fs.writeFileSync(secretFile,signingSecret,{mode:0o600});
   const dbFile=path.join(dataDir,'database.json');
-  let db=fs.existsSync(dbFile)?JSON.parse(fs.readFileSync(dbFile,'utf8')):{users:[],barang:initialBarang,revokedJtis:[],moderationReports:[]};
+  let db=fs.existsSync(dbFile)?JSON.parse(fs.readFileSync(dbFile,'utf8')):{users:[],barang:initialBarang,revokedJtis:[],moderationReports:[],pushTokens:[]};
   db.users = Array.isArray(db.users) ? db.users : [];
   db.revokedJtis = Array.isArray(db.revokedJtis) ? db.revokedJtis : [];
   db.moderationReports = Array.isArray(db.moderationReports) ? db.moderationReports : [];
+  db.pushTokens = Array.isArray(db.pushTokens) ? db.pushTokens : [];
   db.barang = (Array.isArray(db.barang) ? db.barang : initialBarang).map(item => {
     const normalized = normalizeBarang(item);
     // Migrasi satu kali: rahasia verifikasi lama yang tersimpan plaintext diubah menjadi hash scrypt.
@@ -119,6 +132,78 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
     const temporaryFile = `${dbFile}.tmp`;
     fs.writeFileSync(temporaryFile,JSON.stringify(db,null,2),{mode:0o600});
     fs.renameSync(temporaryFile,dbFile);
+  };
+  const isValidExpoPushToken = token => typeof token === 'string' && /^(Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]$/.test(token.trim());
+  const registrationsForUser = userId => db.pushTokens.filter(entry => Number(entry.userId) === Number(userId));
+  const sendUserNotification = async (userId, notification) => {
+    const registrations = registrationsForUser(userId);
+    if (!registrations.length) return { sent: 0, registeredDevices: 0, tickets: [] };
+    const messages = registrations.slice(0, 100).map(entry => ({
+      to: entry.token,
+      sound: 'default',
+      title: notification.title,
+      body: notification.body,
+      data: { ...(notification.data || {}), recipientUserId: Number(userId) },
+      priority: 'high',
+      channelId: 'temubarang-updates',
+    }));
+    const result = await pushSender(messages);
+    const tickets = Array.isArray(result?.data) ? result.data : [];
+    const invalidTokens = tickets.reduce((invalid, ticket, index) => {
+      if (ticket?.status === 'error' && ticket?.details?.error === 'DeviceNotRegistered') invalid.push(messages[index]?.to);
+      return invalid;
+    }, []);
+    if (invalidTokens.length) {
+      db.pushTokens = db.pushTokens.filter(entry => !invalidTokens.includes(entry.token));
+      save();
+    }
+    return {
+      sent: tickets.filter(ticket => ticket?.status === 'ok').length,
+      registeredDevices: messages.length,
+      tickets: tickets.map(ticket => ({ status: ticket?.status || 'unknown', message: ticket?.message || null, details: ticket?.details || null })),
+    };
+  };
+  const scheduleUserNotification = (userId, notification) => {
+    if (!Number(userId)) return;
+    setImmediate(() => {
+      sendUserNotification(userId, notification).catch(error => {
+        console.warn('[PUSH DELIVERY FAILED]', error?.message || 'Unknown Expo Push Service error');
+      });
+    });
+  };
+  const schedulePotentialMatchNotifications = foundReport => {
+    setImmediate(async () => {
+      try {
+        const { findPotentialMatches } = await import('../utils/barangMatching.mjs');
+        const bestMatchByUser = new Map();
+        const lostReports = db.barang.filter(item =>
+          item.jenisLaporan === 'Hilang' && item.status === 'Belum Ditemukan' &&
+          !item.matchedReportId && Number(item.ownerId) > 0 && Number(item.ownerId) !== Number(foundReport.ownerId)
+        );
+        for (const lostReport of lostReports) {
+          const match = findPotentialMatches(lostReport, [foundReport], {
+            viewerId: lostReport.ownerId, threshold: 30, limit: 1,
+          })[0];
+          if (!match) continue;
+          const userId = Number(lostReport.ownerId);
+          const current = bestMatchByUser.get(userId);
+          if (!current || match.score > current.score) bestMatchByUser.set(userId, { lostReport, score: match.score });
+        }
+        for (const [userId, match] of bestMatchByUser) {
+          await sendUserNotification(userId, {
+            title: 'Ada kemungkinan barang ditemukan',
+            body: 'Ada laporan barang temuan yang mungkin cocok dengan laporan kehilanganmu. Ketuk untuk memeriksa detailnya.',
+            data: {
+              type: 'barang_match',
+              barangId: Number(foundReport.id),
+              relatedLostReportId: Number(match.lostReport.id),
+            },
+          });
+        }
+      } catch (error) {
+        console.warn('[PUSH MATCH NOTIFICATION FAILED]', error?.message || 'Unknown matching error');
+      }
+    });
   };
   save();
   const sign = payload=> {
@@ -272,6 +357,13 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
           revokedCount++;
         }
       }
+      const decodedAccess = bearer ? decodeToken(bearer) : null;
+      const pushToken = typeof body?.expoPushToken === 'string' ? body.expoPushToken.trim() : '';
+      if (decodedAccess?.sub && isValidExpoPushToken(pushToken)) {
+        const before = db.pushTokens.length;
+        db.pushTokens = db.pushTokens.filter(entry => !(Number(entry.userId) === Number(decodedAccess.sub) && entry.token === pushToken));
+        if (db.pushTokens.length !== before) revokedCount++;
+      }
       if(revokedCount === 0){
         return send(401, {message: 'Sesi tidak valid atau sudah berakhir. Silakan login.'});
       }
@@ -281,6 +373,58 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
     const authorization=req.headers.authorization||'';
     const auth=authorization.startsWith('Bearer ')?validateToken(authorization.slice(7)):null;
     if(!auth)return send(401,{message:'Sesi tidak valid atau sudah berakhir. Silakan login.'});
+    // Week 11 Task 01 — simpan token perangkat yang terautentikasi, tanpa pernah mengirimkannya ke client lain.
+    if (req.method === 'POST' && url.pathname === '/push/register') {
+      const token = typeof body.expoPushToken === 'string' ? body.expoPushToken.trim() : '';
+      const platform = typeof body.platform === 'string' ? body.platform.toLowerCase() : '';
+      if (!isValidExpoPushToken(token)) return send(400, { message: 'Expo Push Token tidak valid.' });
+      if (!['ios', 'android'].includes(platform)) return send(400, { message: 'Platform perangkat harus ios atau android.' });
+      const existing = db.pushTokens.find(entry => entry.token === token);
+      if (existing) {
+        existing.userId = auth.user.id;
+        existing.platform = platform;
+        existing.updatedAt = new Date().toISOString();
+      } else {
+        db.pushTokens.push({ userId: auth.user.id, token, platform, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+      }
+      save();
+      return send(200, { registered: true, platform, message: 'Perangkat berhasil didaftarkan untuk notifikasi TemuBarang.' });
+    }
+    if (req.method === 'POST' && url.pathname === '/push/unregister') {
+      const token = typeof body.expoPushToken === 'string' ? body.expoPushToken.trim() : '';
+      if (!isValidExpoPushToken(token)) return send(400, { message: 'Expo Push Token tidak valid.' });
+      const before = db.pushTokens.length;
+      db.pushTokens = db.pushTokens.filter(entry => !(Number(entry.userId) === Number(auth.user.id) && entry.token === token));
+      if (db.pushTokens.length !== before) save();
+      return send(200, { registered: false, message: 'Registrasi notifikasi perangkat ini telah dihentikan.' });
+    }
+    if (req.method === 'GET' && url.pathname === '/push/status') {
+      const devices = registrationsForUser(auth.user.id);
+      return send(200, { enabled: devices.length > 0, registeredDevices: devices.length });
+    }
+    // Week 11 Task 02 — endpoint demonstrasi hanya dapat mengirim notifikasi ke perangkat akun sendiri.
+    if (req.method === 'POST' && url.pathname === '/push/test') {
+      const devices = registrationsForUser(auth.user.id);
+      if (!devices.length) return send(409, { message: 'Belum ada perangkat yang terdaftar. Aktifkan notifikasi terlebih dahulu.' });
+      const rateKey = `push-test:${auth.user.id}`;
+      const now = Date.now();
+      const recentTests = (attempts.get(rateKey) || []).filter(timestamp => now - timestamp < 60_000);
+      if (recentTests.length >= 3) return send(429, { message: 'Batas notifikasi uji tercapai. Coba kembali satu menit lagi.' });
+      recentTests.push(now);
+      attempts.set(rateKey, recentTests);
+      try {
+        const delivery = await sendUserNotification(auth.user.id, {
+          title: 'Notifikasi TemuBarang berhasil',
+          body: 'Push Notification aktif. Perangkat ini berhasil menerima pesan dari backend TemuBarang.',
+          data: { type: 'push_test' },
+        });
+        if (delivery.sent === 0) return send(502, { message: 'Expo Push Service belum menerima notifikasi uji. Periksa kredensial dan ticket pengiriman.', ...delivery });
+        return send(200, { message: 'Permintaan notifikasi uji berhasil dikirim ke Expo Push Service.', ...delivery });
+      } catch (error) {
+        console.warn('[PUSH TEST FAILED]', error?.message || 'Unknown Expo Push Service error');
+        return send(502, { message: 'Expo Push Service gagal menerima notifikasi uji. Periksa koneksi server dan kredensial push.' });
+      }
+    }
     if(req.method==='POST'&&url.pathname==='/upload'){
       const contentType = req.headers['content-type'] || '';
       if(contentType.includes('application/json')){
@@ -366,7 +510,9 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
         verificationSecretHash:jenisLaporan==='Hilang'?hashPassword(body.verificationSecret.trim().toLocaleLowerCase('id')):'',
         latitude,longitude,accuracy,alamat:validStr(body.alamat,1,300)?body.alamat.trim():''
       };
-      db.barang.push(b);save();return send(201,{data:publicBarang(b,auth.user.id)});
+      db.barang.push(b);save();
+      if (jenisLaporan === 'Ditemukan') schedulePotentialMatchNotifications(b);
+      return send(201,{data:publicBarang(b,auth.user.id)});
     }
     const match=url.pathname.match(/^\/barang\/(\d+)(?:\/(claim|verify|status|report))?$/);
     if(match){
@@ -403,6 +549,11 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
         lostReport.matchedReportId=b.id;
         lostReport.matchedAt=matchedAt;
         save();
+        scheduleUserNotification(b.ownerId, {
+          title: 'Klaim barang temuan berhasil diverifikasi',
+          body: 'Laporan barang temuanmu telah dipasangkan dengan laporan kehilangan. Lanjutkan koordinasi pengambilan.',
+          data: { type: 'claim_update', barangId: Number(b.id), relatedLostReportId: Number(lostReport.id) },
+        });
         return send(200,{
           foundItem:publicBarang(b,auth.user.id),
           lostItem:publicBarang(lostReport,auth.user.id),
@@ -426,6 +577,11 @@ function createApp({dataDir=path.join(__dirname,'data'),secret}={}) {
         b.returnedAt=new Date().toISOString();
         paired.status='Selesai Dikembalikan';paired.returnedAt=b.returnedAt;
         save();
+        scheduleUserNotification(paired.ownerId, {
+          title: 'Barang telah dikembalikan',
+          body: 'Pemilik laporan kehilangan telah mengonfirmasi bahwa barang ditemukan sudah diterima.',
+          data: { type: 'return_completed', barangId: Number(paired.id), relatedLostReportId: Number(b.id) },
+        });
         return send(200,{data:publicBarang(b,auth.user.id),pairedItem:paired?publicBarang(paired,auth.user.id):null});
       }
 
