@@ -158,3 +158,94 @@ test('Week 11 — Logout menghapus registrasi token perangkat aktif tanpa mengha
   } finally { await ctx.close(); }
 });
 
+test('Week 11 Task 02 — Notifikasi uji terisolasi per akun dan token DeviceNotRegistered dihapus otomatis', async () => {
+  const sentBatches = [];
+  const ctx = await setupServer(async messages => {
+    sentBatches.push(messages);
+    return {
+      data: messages.map(msg => (
+        msg.to === TOKEN_B
+          ? { status: 'error', details: { error: 'DeviceNotRegistered' } }
+          : { status: 'ok', id: 'mock-ticket-ok' }
+      )),
+    };
+  });
+  try {
+    await ctx.call('/push/register', 'POST', { expoPushToken: TOKEN_A, platform: 'android' }, ctx.token);
+    await ctx.call('/push/register', 'POST', { expoPushToken: TOKEN_B, platform: 'ios' }, ctx.token);
+
+    const regOther = await ctx.call('/auth/register', 'POST', {
+      name: 'Akun Kedua', email: 'akun.kedua@kampus.ac.id', password: 'PasswordKedua123!',
+    });
+    assert.equal(regOther.status, 201);
+    const loginOther = await ctx.call('/auth/login', 'POST', {
+      email: 'akun.kedua@kampus.ac.id', password: 'PasswordKedua123!',
+    });
+    assert.equal(loginOther.status, 200);
+
+    // Akun kedua tidak boleh mengirim notifikasi uji ke perangkat Akun pertama.
+    const otherTest = await ctx.call('/push/test', 'POST', {}, loginOther.body.access_token);
+    assert.equal(otherTest.status, 409);
+
+    // Akun pertama mengirim uji notifikasi; TOKEN_B mengembalikan DeviceNotRegistered dan harus dihapus.
+    const ownerTest = await ctx.call('/push/test', 'POST', {}, ctx.token);
+    assert.equal(ownerTest.status, 200);
+    assert.equal(ownerTest.body.sent, 1);
+    assert.equal(sentBatches.length, 1);
+
+    const database = JSON.parse(readFileSync(join(ctx.dir, 'database.json'), 'utf8'));
+    assert.deepEqual(database.pushTokens.map(entry => entry.token), [TOKEN_A]);
+  } finally { await ctx.close(); }
+});
+
+test('Week 11 Task 02 — Klaim barang dan konfirmasi pengembalian memicu notifikasi asynchronous', async () => {
+  const sentBatches = [];
+  const ctx = await setupServer(async messages => {
+    sentBatches.push(messages);
+    return { data: messages.map(() => ({ status: 'ok', id: 'mock-flow-ticket' })) };
+  });
+  try {
+    const lost = await ctx.call('/barang', 'POST', {
+      nama: 'Kunci Motor Honda', kategori: 'Kunci',
+      deskripsi: 'Kunci motor dengan gantungan biru',
+      lokasi: 'Parkiran Teknik', jenisLaporan: 'Hilang', verificationSecret: 'gantungan biru',
+    }, ctx.token);
+    assert.equal(lost.status, 201);
+
+    const regFinder = await ctx.call('/auth/register', 'POST', {
+      name: 'Penemu Barang', email: 'penemu@kampus.ac.id', password: 'PasswordPenemu123!',
+    });
+    assert.equal(regFinder.status, 201);
+    const loginFinder = await ctx.call('/auth/login', 'POST', {
+      email: 'penemu@kampus.ac.id', password: 'PasswordPenemu123!',
+    });
+    assert.equal(loginFinder.status, 200);
+
+    await ctx.call('/push/register', 'POST', { expoPushToken: TOKEN_B, platform: 'android' }, loginFinder.body.access_token);
+    const found = await ctx.call('/barang', 'POST', {
+      nama: 'Kunci Motor Honda', kategori: 'Kunci',
+      deskripsi: 'Ditemukan kunci motor di parkiran teknik',
+      lokasi: 'Parkiran Teknik', jenisLaporan: 'Ditemukan',
+    }, loginFinder.body.access_token);
+    assert.equal(found.status, 201);
+
+    const claim = await ctx.call(`/barang/${found.body.data.id}/claim`, 'POST', {
+      lostReportId: lost.body.data.id,
+      jawaban: 'gantungan biru',
+    }, ctx.token);
+    assert.equal(claim.status, 200);
+
+    const returned = await ctx.call(`/barang/${lost.body.data.id}/status`, 'PATCH', {}, ctx.token);
+    assert.equal(returned.status, 200);
+
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const allMessages = sentBatches.flat();
+    const claimMsg = allMessages.find(m => m.data?.type === 'claim_update');
+    const returnMsg = allMessages.find(m => m.data?.type === 'return_completed');
+    assert.ok(claimMsg, 'Klaim barang harus memicu notifikasi claim_update');
+    assert.equal(claimMsg.to, TOKEN_B);
+    assert.ok(returnMsg, 'Konfirmasi pengembalian harus memicu notifikasi return_completed');
+    assert.equal(returnMsg.to, TOKEN_B);
+  } finally { await ctx.close(); }
+});
+
