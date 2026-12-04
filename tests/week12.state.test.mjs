@@ -5,7 +5,16 @@ import {
   getDisplayNameForUser,
   normalizePreferences,
 } from '../utils/preferences.mjs';
-import { getAppStateLabel, getAppStateTransition } from '../utils/appLifecycle.mjs';
+import {
+  APP_STATES,
+  formatLifecycleTime,
+  getAppStateLabel,
+  getAppStateTransition,
+  getForegroundRefreshDecision,
+  getForegroundRefreshLabel,
+  isOnlineNetworkState,
+  normalizeAppState,
+} from '../utils/appLifecycle.mjs';
 
 test('Week 12 Task 02: default preference aman dan memiliki nilai awal', () => {
   assert.deepEqual(normalizePreferences(null), { ...DEFAULT_PREFERENCES });
@@ -69,4 +78,54 @@ test('Week 12 Task 03: status yang sama tidak memicu event ulang', () => {
 test('Week 12 Task 03: label AppState dapat dijelaskan saat demo', () => {
   assert.equal(getAppStateLabel('active'), 'Aktif (foreground)');
   assert.equal(getAppStateLabel('background'), 'Latar belakang (background)');
+});
+
+
+test('Week 12 Task 03: status yang dilacak hanya active, inactive, dan background', () => {
+  assert.deepEqual([...APP_STATES], ['active', 'inactive', 'background']);
+  assert.equal(normalizeAppState('active'), 'active');
+  assert.equal(normalizeAppState('inactive'), 'inactive');
+  assert.equal(normalizeAppState('background'), 'background');
+  assert.equal(normalizeAppState('extension'), 'unknown');
+  assert.equal(normalizeAppState(undefined), 'unknown');
+});
+
+test('Week 12 Task 03: terminated tidak dianggap sebagai event change AppState', () => {
+  assert.equal(normalizeAppState('terminated'), 'unknown');
+  assert.deepEqual(getAppStateTransition('background', 'terminated'), {
+    changed: false,
+    enteredForeground: false,
+    enteredBackground: false,
+  });
+});
+
+test('Week 12 Task 03: unknown ke active saat peluncuran bukan "kembali ke foreground"', () => {
+  const transition = getAppStateTransition('unknown', 'active');
+  assert.equal(transition.changed, true);
+  assert.equal(transition.enteredForeground, false);
+});
+
+test('Week 12 Task 03: pemeriksaan koneksi mengikuti aturan NetInfo', () => {
+  assert.equal(isOnlineNetworkState({ isConnected: true, isInternetReachable: true }), true);
+  assert.equal(isOnlineNetworkState({ isConnected: true, isInternetReachable: null }), true);
+  assert.equal(isOnlineNetworkState({ isConnected: true, isInternetReachable: false }), false);
+  assert.equal(isOnlineNetworkState({ isConnected: false }), false);
+  assert.equal(isOnlineNetworkState(null), false);
+});
+
+test('Week 12 Task 03: daftar laporan hanya diperbarui jika login dan online', () => {
+  assert.deepEqual(getForegroundRefreshDecision({ authenticated: true, online: true }), { shouldRefresh: true, reason: 'refreshed' });
+  assert.deepEqual(getForegroundRefreshDecision({ authenticated: false, online: true }), { shouldRefresh: false, reason: 'not-authenticated' });
+  assert.deepEqual(getForegroundRefreshDecision({ authenticated: true, online: false }), { shouldRefresh: false, reason: 'offline' });
+  assert.deepEqual(getForegroundRefreshDecision({ authenticated: true, online: true, loading: true }), { shouldRefresh: false, reason: 'already-loading' });
+  assert.equal(getForegroundRefreshDecision().shouldRefresh, false);
+});
+
+test('Week 12 Task 03: label sinkronisasi dan waktu perubahan siap ditampilkan di Pengaturan', () => {
+  assert.match(getForegroundRefreshLabel('refreshed'), /diperbarui/);
+  assert.match(getForegroundRefreshLabel('offline'), /Offline/);
+  assert.match(getForegroundRefreshLabel(null), /Belum ada/);
+  assert.equal(formatLifecycleTime(new Date(2026, 11, 4, 9, 5, 7).getTime()), '09:05:07');
+  assert.equal(formatLifecycleTime(null), '-');
+  assert.equal(getAppStateLabel('inactive'), 'Tidak aktif sementara (inactive)');
 });

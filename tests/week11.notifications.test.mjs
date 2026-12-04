@@ -4,6 +4,17 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  DEFAULT_NOTIFICATION_ACTION,
+  NOTIFICATION_SOURCES,
+  getForegroundNotificationMessage,
+  getNotificationData,
+  getNotificationResponseKey,
+  getNotificationSourceLabel,
+  isDefaultNotificationAction,
+  parseNotificationPayload,
+  resolveNotificationTarget,
+} from '../utils/notificationRouting.mjs';
 
 const require = createRequire(import.meta.url);
 const { createApp } = require('../server/server.js');
@@ -249,3 +260,107 @@ test('Week 11 Task 02 — Klaim barang dan konfirmasi pengembalian memicu notifi
   } finally { await ctx.close(); }
 });
 
+
+// ------------------------------------------------------------------
+// Week 11 Task 03 — Handle Notification Response (helper routing murni)
+// ------------------------------------------------------------------
+
+function buildResponse(data, { identifier = 'notif-1', actionIdentifier = DEFAULT_NOTIFICATION_ACTION } = {}) {
+  return { actionIdentifier, notification: { request: { identifier, content: { data } } } };
+}
+
+test('Week 11 Task 03 — Payload type dan barangId dibaca dan dinormalisasi', () => {
+  assert.deepEqual(parseNotificationPayload({ type: 'barang_match', barangId: '12', relatedLostReportId: 3, recipientUserId: 1 }), {
+    type: 'barang_match', barangId: 12, relatedLostReportId: 3, recipientUserId: 1,
+  });
+  // Beberapa platform mengirim data sebagai string JSON.
+  assert.equal(parseNotificationPayload('{"type":"claim_update","barangId":7}').barangId, 7);
+  assert.equal(parseNotificationPayload(null), null);
+  assert.equal(parseNotificationPayload('bukan-json'), null);
+  assert.equal(parseNotificationPayload({ barangId: 4 }), null);
+  assert.equal(parseNotificationPayload({ type: 'barang_match', barangId: -1 }).barangId, null);
+});
+
+test('Week 11 Task 03 — Notifikasi laporan diarahkan ke halaman detail barang yang sesuai', () => {
+  for (const type of ['barang_match', 'claim_update', 'return_completed']) {
+    const target = resolveNotificationTarget({ type, barangId: 42, recipientUserId: 1 }, { currentUserId: 1 });
+    assert.equal(target.action, 'detail');
+    assert.equal(target.barangId, 42);
+  }
+  assert.equal(resolveNotificationTarget({ type: 'push_test', recipientUserId: 1 }, { currentUserId: 1 }).action, 'home');
+});
+
+test('Week 11 Task 03 — Cold start sebelum sesi pulih menunda navigasi sampai login', () => {
+  const target = resolveNotificationTarget({ type: 'barang_match', barangId: 9 }, { currentUserId: null });
+  assert.equal(target.action, 'wait-auth');
+  assert.equal(target.payload.barangId, 9);
+});
+
+test('Week 11 Task 03 — Payload tidak valid atau milik akun lain diabaikan', () => {
+  assert.equal(resolveNotificationTarget({ type: 'barang_match', barangId: 5, recipientUserId: 2 }, { currentUserId: 1 }).reason, 'other-recipient');
+  assert.equal(resolveNotificationTarget({ type: 'barang_match' }, { currentUserId: 1 }).reason, 'missing-barang-id');
+  assert.equal(resolveNotificationTarget({ type: 'promo', barangId: 5 }, { currentUserId: 1 }).reason, 'unsupported-type');
+  assert.equal(resolveNotificationTarget(undefined, { currentUserId: 1 }).reason, 'invalid-payload');
+});
+
+test('Week 11 Task 03 — Data diambil dari Notification maupun NotificationResponse', () => {
+  const data = { type: 'barang_match', barangId: 3 };
+  const response = buildResponse(data);
+  assert.deepEqual(getNotificationData(response), data);
+  assert.deepEqual(getNotificationData(response.notification), data);
+  assert.equal(getNotificationData(null), null);
+});
+
+test('Week 11 Task 03 — Respons yang sama dari listener dan cold start hanya diproses sekali', () => {
+  const fromListener = buildResponse({ type: 'barang_match', barangId: 3 }, { identifier: 'abc' });
+  const fromColdStart = buildResponse({ type: 'barang_match', barangId: 3 }, { identifier: 'abc' });
+  assert.equal(getNotificationResponseKey(fromListener), getNotificationResponseKey(fromColdStart));
+  assert.notEqual(getNotificationResponseKey(fromListener), getNotificationResponseKey(buildResponse({}, { identifier: 'xyz' })));
+  assert.equal(getNotificationResponseKey({}), null);
+});
+
+test('Week 11 Task 03 — Hanya tap utama notifikasi yang membuka detail', () => {
+  assert.equal(isDefaultNotificationAction(buildResponse({})), true);
+  assert.equal(isDefaultNotificationAction({ notification: {} }), true);
+  assert.equal(isDefaultNotificationAction(buildResponse({}, { actionIdentifier: 'expo.modules.notifications.actions.DISMISS' })), false);
+});
+
+test('Week 11 Task 03 — Pesan foreground dan label sumber notifikasi untuk demo', () => {
+  assert.match(getForegroundNotificationMessage({ type: 'barang_match' }), /cocok/);
+  assert.match(getForegroundNotificationMessage({ type: 'claim_update' }), /diklaim/);
+  assert.match(getForegroundNotificationMessage({ type: 'return_completed' }), /Pengembalian/);
+  assert.equal(getForegroundNotificationMessage({ type: 'lainnya' }), '');
+  assert.match(getNotificationSourceLabel(NOTIFICATION_SOURCES.FOREGROUND), /foreground/);
+  assert.match(getNotificationSourceLabel(NOTIFICATION_SOURCES.BACKGROUND), /background/);
+  assert.match(getNotificationSourceLabel(NOTIFICATION_SOURCES.COLD_START), /cold start/);
+});
+
+test('Week 11 Task 03 — Payload push dari backend dapat langsung dirutekan ke detail laporan', async () => {
+  const sentBatches = [];
+  const ctx = await setupServer(async messages => {
+    sentBatches.push(messages);
+    return { data: messages.map(() => ({ status: 'ok', id: 'mock-route-ticket' })) };
+  });
+  try {
+    await ctx.call('/push/register', 'POST', { expoPushToken: TOKEN_A, platform: 'android' }, ctx.token);
+    await ctx.call('/barang', 'POST', {
+      nama: 'Laptop abu-abu', kategori: 'Elektronik',
+      deskripsi: 'Laptop abu-abu dengan stiker kampus', lokasi: 'Gedung Rektorat',
+      jenisLaporan: 'Hilang', verificationSecret: 'stiker kampus',
+    }, ctx.token);
+    await ctx.call('/auth/register', 'POST', { name: 'Penemu Laptop', email: 'penemu.laptop@kampus.ac.id', password: 'PasswordLaptop123!' });
+    const finder = await ctx.call('/auth/login', 'POST', { email: 'penemu.laptop@kampus.ac.id', password: 'PasswordLaptop123!' });
+    const found = await ctx.call('/barang', 'POST', {
+      nama: 'Laptop abu-abu', kategori: 'Elektronik',
+      deskripsi: 'Ditemukan laptop abu-abu dengan stiker kampus', lokasi: 'Gedung Rektorat',
+      jenisLaporan: 'Ditemukan',
+    }, finder.body.access_token);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const matchMessage = sentBatches.flat().find(message => message.data?.type === 'barang_match');
+    assert.ok(matchMessage);
+    const response = buildResponse(matchMessage.data, { identifier: 'server-match' });
+    const target = resolveNotificationTarget(getNotificationData(response), { currentUserId: 1 });
+    assert.equal(target.action, 'detail');
+    assert.equal(target.barangId, found.body.data.id);
+  } finally { await ctx.close(); }
+});

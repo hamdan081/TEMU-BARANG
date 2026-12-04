@@ -13,8 +13,8 @@ import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import useAppLifecycle from './hooks/useAppLifecycle';
 import { getDisplayNameForUser } from './utils/preferences.mjs';
-import { getAppStateLabel } from './utils/appLifecycle.mjs';
-import * as Notifications from 'expo-notifications';
+import { formatLifecycleTime, getAppStateLabel, getForegroundRefreshDecision, getForegroundRefreshLabel, isOnlineNetworkState } from './utils/appLifecycle.mjs';
+import { DETAIL_NOTIFICATION_TYPES, NOTIFICATION_SOURCES, getForegroundNotificationMessage, getNotificationData, getNotificationResponseKey, getNotificationSourceLabel, isDefaultNotificationAction, parseNotificationPayload, resolveNotificationTarget } from './utils/notificationRouting.mjs';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from './theme';
 import {
@@ -39,18 +39,11 @@ import {getCurrentLocationWithAddress} from './services/location';
 import {categories,handlingStatuses,reportTypes} from './models/Barang';
 import {API_BASE_URL,ApiError,registerUser,loginWithAPI,getProfile,logoutAPI,fetchBarang,createBarang,claimFoundBarang,updateBarang,deleteBarang,reportBarang,markReturned,uploadPhoto,resolveImageUrl,refreshAccessToken,setApiBaseUrl,getApiBaseUrl,getAutoDetectedHost} from './services/api';
 import {clearSession,getToken,saveSession,savePreference,getPreference,saveApiUrl,getSavedApiUrl} from './storage/session';
-import {registerForPushNotifications,syncSavedPushRegistration,sendTestPushNotification} from './services/notifications';
+import {registerForPushNotifications,syncSavedPushRegistration,sendTestPushNotification,configureForegroundNotificationHandler,subscribeToNotificationEvents,getColdStartNotificationResponse,clearHandledNotificationResponse} from './services/notifications';
 
-if (Platform.OS !== 'web') {
- Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-   shouldShowBanner: true,
-   shouldShowList: true,
-   shouldPlaySound: true,
-   shouldSetBadge: false,
-  }),
- });
-}
+// Week 11 Task 03: Notifications.setNotificationHandler() dipasang sekali sebelum komponen dirender
+// agar notifikasi tetap tampil sebagai banner ketika aplikasi berada di foreground.
+configureForegroundNotificationHandler();
 
 const primary=theme.colors.primary;
 const blankForm={nama:'',kategori:'Elektronik',lokasi:'',deskripsi:'',jenisLaporan:'Hilang',image:'',verificationSecret:'',latitude:null,longitude:null,accuracy:null,alamat:''};
@@ -214,6 +207,9 @@ function AppContent(){
  const [pushError,setPushError]=useState('');
  const pendingNotificationRef=useRef(null);
  const handledNotificationIdsRef=useRef(new Set());
+ const notificationHandlersRef=useRef({});
+ const [lastNotificationEvent,setLastNotificationEvent]=useState(null);
+ const [foregroundSync,setForegroundSync]=useState({reason:null,at:null});
 
  // Draft mengikuti nama global ketika akun dipulihkan atau berganti.
  useEffect(() => {
@@ -329,18 +325,19 @@ function AppContent(){
   }
  },[guarded]);
 
- // Week 12 Task 03: ketika aplikasi kembali ke foreground, sinkronkan daftar laporan
- // jika pengguna sudah login dan perangkat sedang online.
+ // Week 12 Task 03: ketika aplikasi kembali active, periksa koneksi internet terlebih dahulu.
+ // Daftar laporan hanya dimuat ulang jika pengguna sudah login dan perangkat online.
  const refreshOnForeground=useCallback(async()=>{
-  if(!authenticated||loadingItems)return;
+  let online=false;
   try{
-   const networkState=await NetInfo.fetch();
-   const online=Boolean(networkState.isConnected&&networkState.isInternetReachable!==false);
+   online=isOnlineNetworkState(await NetInfo.fetch());
    setIsOnline(online);
-   if(online)await refreshItems();
   }catch{}
+  const decision=getForegroundRefreshDecision({authenticated,online,loading:loadingItems});
+  setForegroundSync({reason:decision.reason,at:Date.now()});
+  if(decision.shouldRefresh)await refreshItems();
  },[authenticated,loadingItems,refreshItems]);
- const {appState}=useAppLifecycle({onForeground:refreshOnForeground});
+ const {appState,previousAppState,lastChangedAt}=useAppLifecycle({onForeground:refreshOnForeground});
 
  // Week 6 Task 02 & Task 03: Retry mechanism dengan pencegahan request ganda dan pengecekan koneksi
  const handleRetry=useCallback(async()=>{
@@ -433,64 +430,90 @@ function AppContent(){
   return () => { active = false; };
  }, [authenticated]);
 
- // Week 11 Task 03: respons tap membuka laporan yang ditunjuk payload; initial response menangani cold start.
+ // Week 11 Task 03: payload `type` + `barangId` menentukan tujuan navigasi.
+ // Jika sesi belum pulih (cold start) atau pengguna belum login, payload disimpan lalu diproses setelah login.
  const handleNotificationData = useCallback(async data => {
-  if (!data || typeof data !== 'object') return;
-  if (!authUser) {
+  const target = resolveNotificationTarget(data, { currentUserId: authUser?.id });
+  if (target.action === 'wait-auth') {
    pendingNotificationRef.current = data;
    return;
   }
-  if (data.recipientUserId && Number(data.recipientUserId) !== Number(authUser.id)) return;
-  if (data.type === 'push_test') {
+  if (target.action === 'ignore') return;
+  if (target.action === 'home') {
+   setSelected(null);
    setScreen('home');
+   setError('');
    setMessage('Notifikasi uji dari backend berhasil dibuka.');
    return;
   }
-  if (!['barang_match','claim_update','return_completed'].includes(data.type)) return;
-  const targetId = Number(data.barangId);
-  if (!Number.isInteger(targetId) || targetId <= 0) return;
   try {
-   const latestItems = await refreshItems();
-   const target = latestItems.find(item => Number(item.id) === targetId);
-   if (target) {
-    setSelected(target);
+   // Ambil data terbaru langsung agar request ini tidak dibatalkan oleh refresh lain (mis. AppState active).
+   const latestItems = await guarded(() => fetchBarang());
+   const list = Array.isArray(latestItems) ? latestItems : [];
+   setItems(list);
+   const report = list.find(item => Number(item.id) === target.barangId);
+   if (report) {
+    setSelected(report);
     setScreen('detail');
     setError('');
     setMessage('Laporan dibuka dari notifikasi TemuBarang.');
    } else {
+    setSelected(null);
     setScreen('list');
     setMessage('Laporan dari notifikasi tidak ditemukan atau sudah tidak tersedia.');
    }
-  } catch {
+  } catch (notificationError) {
+   if (notificationError?.status === 401) return;
    setScreen('list');
    setError('Tidak dapat membuka laporan dari notifikasi. Periksa koneksi dan coba lagi.');
   }
- }, [authUser, refreshItems]);
+ }, [authUser, guarded]);
 
- const handleNotificationResponse = useCallback(async response => {
-  const identifier = response?.notification?.request?.identifier;
-  if (identifier && handledNotificationIdsRef.current.has(identifier)) return;
-  if (identifier) handledNotificationIdsRef.current.add(identifier);
-  const data = response?.notification?.request?.content?.data;
+ // Tap notifikasi (background) maupun respons cold start masuk ke handler yang sama.
+ const handleNotificationResponse = useCallback(async (response, source) => {
+  if (!response || !isDefaultNotificationAction(response)) return;
+  const responseKey = getNotificationResponseKey(response);
+  if (responseKey && handledNotificationIdsRef.current.has(responseKey)) return;
+  if (responseKey) handledNotificationIdsRef.current.add(responseKey);
+  const data = getNotificationData(response);
+  setLastNotificationEvent({ source, type: parseNotificationPayload(data)?.type || 'tidak dikenal', at: Date.now() });
   await handleNotificationData(data);
-  Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+  // Respons sudah ditangani: jangan diproses ulang ketika aplikasi dibuka berikutnya.
+  clearHandledNotificationResponse();
  }, [handleNotificationData]);
 
+ // Foreground: notifikasi tampil via setNotificationHandler, lalu aplikasi memberi pesan dan menyegarkan daftar.
+ const handleForegroundNotification = useCallback(notification => {
+  const data = getNotificationData(notification);
+  const payload = parseNotificationPayload(data);
+  if (!payload) return;
+  if (authUser && payload.recipientUserId && payload.recipientUserId !== Number(authUser.id)) return;
+  setLastNotificationEvent({ source: NOTIFICATION_SOURCES.FOREGROUND, type: payload.type, at: Date.now() });
+  const foregroundMessage = getForegroundNotificationMessage(data);
+  if (foregroundMessage) { setError(''); setMessage(foregroundMessage); }
+  // Pengguna tidak dipindahkan paksa; daftar laporan cukup diperbarui di belakang layar.
+  if (authUser && DETAIL_NOTIFICATION_TYPES.includes(payload.type)) refreshItems();
+ }, [authUser, refreshItems]);
+
+ // Handler terbaru disimpan di ref agar listener cukup dipasang sekali (tanpa subscribe ulang tiap render).
+ notificationHandlersRef.current = { onReceived: handleForegroundNotification, onResponse: handleNotificationResponse };
+
  useEffect(() => {
-  if (Platform.OS === 'web') return undefined;
-  const receivedSubscription = Notifications.addNotificationReceivedListener(notification => {
-   const data = notification?.request?.content?.data;
-   if (data?.type === 'barang_match') setMessage('Ada kemungkinan barang cocok dengan laporan kehilanganmu. Ketuk notifikasi untuk melihat detail.');
+  const unsubscribe = subscribeToNotificationEvents({
+   onReceived: notification => notificationHandlersRef.current.onReceived?.(notification),
+   onResponse: response => notificationHandlersRef.current.onResponse?.(response, NOTIFICATION_SOURCES.BACKGROUND),
   });
-  const responseSubscription = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
-  Notifications.getLastNotificationResponseAsync().then(response => {
-   if (response) handleNotificationResponse(response);
-  }).catch(() => {});
+  // Cold start: aplikasi dibuka dari notifikasi setelah prosesnya dihentikan.
+  let cancelled = false;
+  getColdStartNotificationResponse().then(response => {
+   if (!cancelled && response) notificationHandlersRef.current.onResponse?.(response, NOTIFICATION_SOURCES.COLD_START);
+  });
+  // Cleanup: subscribeToNotificationEvents memanggil .remove() pada kedua listener.
   return () => {
-   receivedSubscription.remove();
-   responseSubscription.remove();
+   cancelled = true;
+   unsubscribe();
   };
- }, [handleNotificationResponse]);
+ }, []);
 
  useEffect(() => {
   if (authenticated && pendingNotificationRef.current) {
@@ -1141,6 +1164,7 @@ function AppContent(){
       <UIButton title="Buka Pengaturan Aplikasi" outline onPress={()=>navigate('settings')}/>
       <Text style={styles.label}>Push Notification (Week 11)</Text>
       <Text style={styles.hint}>Status perangkat: {pushStatus}. Aktifkan notifikasi untuk menerima informasi ketika ada barang temuan yang mungkin cocok dengan laporan kehilanganmu.</Text>
+      <Text style={styles.hint} accessibilityLiveRegion="polite">Respons notifikasi terakhir: {getNotificationSourceLabel(lastNotificationEvent?.source)}{lastNotificationEvent?` · tipe ${lastNotificationEvent.type} · ${formatLifecycleTime(lastNotificationEvent.at)}`:''}</Text>
       <StatusMessage message={pushError} error/>
       <UIButton title={pushBusy?'Memproses...':pushStatus==='Aktif'?'Kirim Notifikasi Uji':'Aktifkan Notifikasi'} secondary disabled={pushBusy} loading={pushBusy} onPress={handlePushAction}/>
       <StatusMessage message={error} error/>
@@ -1159,10 +1183,14 @@ function AppContent(){
       <Choice label={compactMode?'Mode ringkas: aktif':'Mode ringkas: nonaktif'} selected={compactMode} disabled={preferenceBusy} onPress={handleToggleCompactMode}/>
       <Text style={styles.hint}>Preferensi mode ringkas dipulihkan ketika aplikasi dimulai kembali. Access Token dan Refresh Token tetap disimpan terpisah di SecureStore.</Text>
       <Text style={styles.label}>App Lifecycle · React Native AppState</Text>
-      <View style={styles.profile}>
+      <View style={styles.profile} accessibilityLiveRegion="polite">
        <Text style={styles.detailName}>{getAppStateLabel(appState)}</Text>
+       <Text style={styles.muted}>Status sebelumnya: {previousAppState?getAppStateLabel(previousAppState):'-'} · Perubahan terakhir: {formatLifecycleTime(lastChangedAt)}</Text>
+       <Text style={styles.muted}>Koneksi saat ini: {isOnline?'Online':'Offline'}</Text>
+       <Text style={styles.muted}>Sinkronisasi foreground: {getForegroundRefreshLabel(foregroundSync.reason)}{foregroundSync.at?` (${formatLifecycleTime(foregroundSync.at)})`:''}</Text>
        <Text style={styles.hint}>Saat aplikasi kembali ke foreground setelah background/inactive, TemuBarang memeriksa koneksi dan memperbarui daftar laporan jika pengguna sudah login.</Text>
        <Text style={styles.hint}>Listener AppState dilepas saat komponen utama dibersihkan agar tidak terjadi listener ganda.</Text>
+       <Text style={styles.hint}>Kondisi terminated tidak dikirim sebagai event change. Ketika aplikasi dibuka ulang, sesi dan preferensi dipulihkan melalui hydration, sedangkan notifikasi pembuka aplikasi dibaca saat cold start.</Text>
       </View>
       <StatusMessage message={message}/><StatusMessage message={error} error/>
       <UIButton title="Kembali ke Profil" secondary onPress={()=>navigate('profile')}/>
