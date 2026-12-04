@@ -13,6 +13,8 @@ Urutan yang digunakan adalah sembilan modul yang diberikan dosen: Week 1–7, We
 | 7 | Device Sensor: accelerometer/gyroscope concepts, sensor data and interaction | Accelerometer X/Y/Z, real-time display, shake detection, vibration feedback | `hooks/useAccelerometer.js`, `hooks/useShakeDetection.js`, `components/sensors/`, `docs/week7/` |
 | 9 | Asynchronous Programming: GET, Loading, POST, PATCH, Error Handling, Refresh | GET laporan, ActivityIndicator, POST laporan, PATCH pengembalian, try/catch/Alert, refresh dan request cancellation | `App.js`, `services/api.js`, `server/server.js`, `docs/week9/` |
 | 10 | Location-Based Services: GPS, Map, Reverse Geocoding, Geofencing, Battery Optimization | Lokasi laporan, marker peta, reverse geocode, geofence foreground, optimasi update GPS | `services/location.js`, `components/LocationScreen.js`, `components/ReportLocationPicker.js`, `docs/week10/` |
+| 11 | Push Notification: Register Device, Send Push Notification, Handle Notification Response | Permission, Expo Push Token, registrasi backend, Expo Push Service, notifikasi kecocokan barang, tap notification dan navigasi detail | `services/notifications.js`, `services/api.js`, `server/server.js`, `App.js`, `docs/week11/` |
+| 12 | State Management & App Lifecycle: Global State, Persistence, AppState | Context API untuk data akun lintas halaman, AsyncStorage untuk preferensi dan hydration, AppState listener/response/cleanup | `contexts/AuthContext.js`, `utils/preferences.mjs`, `storage/session.js`, `hooks/useAppLifecycle.js`, `utils/appLifecycle.mjs`, `App.js`, `docs/week12/` |
 
 ## Catatan penilaian
 
@@ -22,3 +24,5 @@ Urutan yang digunakan adalah sembilan modul yang diberikan dosen: Week 1–7, We
 - Week 7 sensor perlu diuji pada smartphone fisik; accelerometer yang diimplementasikan, sementara gyroscope tercantum sebagai konsep pada materi.
 - Week 9 integrasi server perlu diuji setelah dependency terpasang.
 - Week 10 GPS, Map, dan Geofencing perlu diuji pada perangkat; Geofencing saat ini foreground-only.
+
+- Week 12 nama tampilan merupakan preferensi UI lokal untuk membuktikan sinkronisasi Context API; nama akun backend tidak diubah. Persistence dan AppState tetap perlu diuji manual pada perangkat.

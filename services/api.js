@@ -1,7 +1,7 @@
 import {NativeModules, Platform} from 'react-native';
 import Constants from 'expo-constants';
 import {mapBarang} from '../models/Barang';
-import {getToken, getRefreshToken, saveTokens, clearSession} from '../storage/session';
+import {getToken, getRefreshToken, getPushToken, clearPushToken, saveTokens, clearSession} from '../storage/session';
 
 // Configure EXPO_PUBLIC_API_BASE_URL in .env (e.g., http://192.168.1.5:4000)
 // The API is real and local for classroom use; no fabricated tokens or dummy API successes.
@@ -293,12 +293,32 @@ export const getProfile = () => authenticatedFetch('/me');
 export const logoutAPI = async () => {
   const token = await getToken().catch(() => null);
   const refreshToken = await getRefreshToken().catch(() => null);
-  return request('/auth/logout', {
+  const expoPushToken = await getPushToken().catch(() => null);
+  const result = await request('/auth/logout', {
     method: 'POST',
     authenticated: Boolean(token),
-    body: refreshToken ? { refresh_token: refreshToken } : undefined,
+    body: (refreshToken || expoPushToken) ? {
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
+      ...(expoPushToken ? { expoPushToken } : {}),
+    } : undefined,
   });
+  if (expoPushToken) await clearPushToken().catch(() => {});
+  return result;
 };
+
+// Week 11 Task 01 — daftarkan Expo Push Token perangkat ke backend yang terautentikasi.
+export const registerPushDevice = (expoPushToken, platform) => request('/push/register', {
+  method: 'POST', authenticated: true, body: { expoPushToken, platform },
+});
+export const unregisterPushDevice = expoPushToken => request('/push/unregister', {
+  method: 'POST', authenticated: true, body: { expoPushToken },
+});
+
+// Week 11 Task 02 — backend mengirim notifikasi uji hanya ke perangkat milik akun aktif.
+export const sendPushTestNotification = () => request('/push/test', {
+  method: 'POST', authenticated: true, body: {},
+});
+
 
 // Week 9: GET /barang mengambil daftar laporan barang hilang/temuan secara asynchronous.
 // Signal memungkinkan request dibatalkan ketika komponen pemanggil tidak lagi membutuhkan hasilnya.

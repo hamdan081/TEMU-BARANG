@@ -1,6 +1,6 @@
 # TemuBarang — Aplikasi Pelaporan Barang Hilang dan Temuan
 
-TemuBarang membantu mahasiswa melaporkan barang hilang, melaporkan barang yang ditemukan, melihat lokasi laporan, mengajukan klaim kepemilikan, dan memantau proses pengembalian. Project menggunakan React Native + Expo dan backend REST API Node.js. Materi resmi yang dipetakan adalah Week 1–7, Week 9, dan Week 10.
+TemuBarang membantu mahasiswa melaporkan barang hilang, melaporkan barang yang ditemukan, melihat lokasi laporan, mengajukan klaim kepemilikan, dan memantau proses pengembalian. Project menggunakan React Native + Expo dan backend REST API Node.js. Materi resmi yang dipetakan adalah Week 1–7, Week 9, Week 10, Week 11, dan Week 12.
 
 ## Menjalankan aplikasi
 
@@ -58,6 +58,20 @@ Navigasi utama diringkas menjadi lima menu: **Beranda, Daftar, Lapor, Peta, dan 
 - **Error Handling**: operasi memakai `async/await`, `try/catch`, pesan kesalahan, dan `Alert`.
 - **Refresh**: tombol muat ulang dan pull-to-refresh mengambil ulang data dari backend.
 
+## Penerapan State Management & App Lifecycle Week 12
+
+- **Task 1 — Global State:** `AuthContext` membagikan data akun dan nama tampilan ke Header/Beranda, Profil, dan Pengaturan.
+- **Task 2 — Persistence:** AsyncStorage menyimpan preferensi mode ringkas dan nama tampilan per akun; nilai dipulihkan saat startup. Token autentikasi tetap berada di SecureStore.
+- **Task 3 — App Lifecycle:** `AppState` memantau perubahan active/inactive/background. Saat kembali active, aplikasi memeriksa koneksi dan memuat ulang laporan; listener dibersihkan dengan `subscription.remove()`.
+- Detail penerapan dan alur demo: `docs/week12/README.md`.
+
+## Penerapan Push Notification Week 11
+
+- **Task 1 — Register Device:** izin notifikasi, Expo Push Token, dan registrasi perangkat ke backend.
+- **Task 2 — Send Push Notification:** Expo Push Service mengirim notifikasi uji dan pemberitahuan ketika laporan temuan berpotensi cocok dengan laporan kehilangan.
+- **Task 3 — Handle Notification Response:** listener foreground, tap notification, cold start, dan navigasi ke detail laporan.
+- Detail setup dan demo ada di `docs/week11/README.md`. Remote push Android memerlukan development build, bukan Expo Go.
+
 ## Penerapan Location-Based Services Week 10
 
 - **Task 1 — GPS Location:** pengguna dapat mengambil lokasi perangkat atau memilih titik manual pada peta untuk lokasi terakhir barang hilang/lokasi barang ditemukan.
@@ -95,10 +109,11 @@ npm run test:matching
 npm run test:week7
 npm run test:week9
 npm run test:week10
+npm run test:week11
 npm run test:api
 ```
 
-Atau jalankan semuanya dengan `npm run test:all`. Pengujian otomatis tidak menggantikan uji UI, GPS, peta, sensor, dan izin pada smartphone fisik melalui Expo Go.
+Atau jalankan semuanya dengan `npm run test:all`. Pengujian otomatis tidak menggantikan uji UI, GPS, peta, dan sensor pada smartphone. Remote Push Notification Android harus diuji melalui development build, bukan Expo Go.
 
 ## Tampilan aplikasi
 
@@ -106,10 +121,12 @@ Redesign UI menggunakan gaya **Modern Premium / Balanced** dengan design tokens 
 
 ## Dokumentasi
 
-- `docs/course-map.md` — peta kesesuaian sembilan modul dosen.
+- `docs/course-map.md` — peta kesesuaian materi dosen.
 - `docs/week1/` sampai `docs/week7/` — kickoff, UI, security, API, reliable API, dan sensor.
 - `docs/week9/` — asynchronous, pencocokan, dan kolaborasi.
 - `docs/week10/` — GPS, Map, Reverse Geocoding, Geofencing, dan kolaborasi.
+- `docs/week11/` — Push Notification: Register Device, Send Push Notification, dan Handle Notification Response.
+- `docs/week12/` — State Management: Global State, Persistence, dan App Lifecycle.
 - `docs/improvement-audit.md` — ringkasan perubahan, batasan, dan checklist uji perangkat.
 
 Backend membuat `server/data/` saat dijalankan. Folder data, `.env`, `node_modules`, token, dan credential tidak boleh di-commit.

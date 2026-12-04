@@ -17,7 +17,7 @@ import {
   serializeGeofenceSettings,
 } from '../utils/locationMath.mjs';
 
-test('Week 11 Task 03 — Default kampus geofence (-7.9467, 112.6156) dan pilihan radius 150/300/500m', () => {
+test('Week 10 Task 03 — Default kampus geofence (-7.9467, 112.6156) dan pilihan radius 150/300/500m', () => {
   assert.equal(DEFAULT_CAMPUS_GEOFENCE.latitude, -7.9467);
   assert.equal(DEFAULT_CAMPUS_GEOFENCE.longitude, 112.6156);
   assert.equal(DEFAULT_CAMPUS_GEOFENCE.defaultRadius, 300);
@@ -26,7 +26,7 @@ test('Week 11 Task 03 — Default kampus geofence (-7.9467, 112.6156) dan piliha
   assert.equal(CAMPUS_PRESETS[0].longitude, 112.6156);
 });
 
-test('Week 11 Task 03 — Reverse Geocoding formatting jalan, distrik, kota, dan fallback name', () => {
+test('Week 10 Task 03 — Reverse Geocoding formatting jalan, distrik, kota, dan fallback name', () => {
   const withStreet = formatGeocodedAddress({
     street: 'Jl. Soekarno Hatta',
     streetNumber: '9',
@@ -51,7 +51,7 @@ test('Week 11 Task 03 — Reverse Geocoding formatting jalan, distrik, kota, dan
   assert.equal(ignorePlusCode, 'Lowokwaru, Kota Malang');
 });
 
-test('Week 11 Task 03 — Reverse Geocoding cache menghemat kuota, deduplikasi in-flight, TTL, dan LRU', async () => {
+test('Week 10 Task 03 — Reverse Geocoding cache menghemat kuota, deduplikasi in-flight, TTL, dan LRU', async () => {
   assert.equal(getReverseGeocodeCacheKey({ latitude: -7.94671, longitude: 112.61561 }), '-7.9467,112.6156');
   assert.equal(getReverseGeocodeCacheKey({ latitude: -0.00001, longitude: 0.00001 }), '0.0000,0.0000');
   assert.equal(getReverseGeocodeCacheKey({ latitude: 95, longitude: 112 }), null);
@@ -129,7 +129,7 @@ test('Week 11 Task 03 — Reverse Geocoding cache menghemat kuota, deduplikasi i
   assert.equal(cache.get({ latitude: -7.9700, longitude: 112.6400 }), null);
 });
 
-test('Week 11 Task 03 — Geofencing kampus (-7.9467, 112.6156), Haversine, Enter/Exit, dan Hysteresis 8-20m', () => {
+test('Week 10 Task 03 — Geofencing kampus (-7.9467, 112.6156), Haversine, Enter/Exit, dan Hysteresis 8-20m', () => {
   const campus = { latitude: DEFAULT_CAMPUS_GEOFENCE.latitude, longitude: DEFAULT_CAMPUS_GEOFENCE.longitude };
 
   // Validasi ambang batas hysteresis berada dalam rentang 8-20 meter untuk semua radius kampus
@@ -190,7 +190,7 @@ test('Week 11 Task 03 — Geofencing kampus (-7.9467, 112.6156), Haversine, Ente
   assert.equal(exit.hysteresis, 20);
 });
 
-test('Week 11 Task 03 — Persistensi preferensi radius & pusat area AsyncStorage dengan fallback aman', () => {
+test('Week 10 Task 03 — Persistensi preferensi radius & pusat area AsyncStorage dengan fallback aman', () => {
   // Fallback saat AsyncStorage kosong atau corrupt
   const emptyParsed = parseGeofenceSettings(null);
   assert.equal(emptyParsed.center.latitude, -7.9467);
@@ -227,7 +227,7 @@ test('Week 11 Task 03 — Persistensi preferensi radius & pusat area AsyncStorag
   });
 });
 
-test('Week 11 Task 03 — Konfigurasi Battery Optimization (Balanced, interval 4-10s, jarak 10-25m, hysteresis 8-20m)', () => {
+test('Week 10 Task 03 — Konfigurasi Battery Optimization (Balanced, interval 4-10s, jarak 10-25m, hysteresis 8-20m)', () => {
   const settings = getBatteryOptimizationSettings();
   assert.equal(settings.accuracyMode, 'Balanced');
   assert.ok(settings.timeIntervalMs >= BATTERY_OPTIMIZATION_BOUNDS.minTimeIntervalMs && settings.timeIntervalMs <= 10000);
