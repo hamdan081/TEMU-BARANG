@@ -32,8 +32,9 @@ File utama: `server/server.js`, `tests/week11.notifications.test.mjs`.
 - `getLastNotificationResponseAsync` menangani aplikasi yang dibuka melalui notifikasi saat cold start/terminated.
 - Payload `type` dan `barangId` dipakai untuk memuat ulang daftar dan membuka halaman detail laporan yang terkait.
 - Listener dilepas dengan `.remove()` ketika komponen utama unmount.
+- Detail lengkap: [Task 03 — Handle Notification Response](./task3.md).
 
-File utama: `App.js`, `services/notifications.js`.
+File utama: `App.js`, `services/notifications.js`, `utils/notificationRouting.mjs`.
 
 ## Konfigurasi sebelum pengujian perangkat
 

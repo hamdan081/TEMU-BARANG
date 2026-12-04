@@ -88,3 +88,72 @@ export async function unregisterSavedPushRegistration() {
 }
 
 export const sendTestPushNotification = () => sendPushTestNotification();
+
+/* ------------------------------------------------------------------ */
+/* Week 11 Task 03 — Handle Notification Response                       */
+/* ------------------------------------------------------------------ */
+
+const notificationsSupported = () => Platform.OS !== 'web';
+
+/**
+ * Atur perilaku notifikasi yang datang ketika aplikasi berada di foreground.
+ * Tanpa handler ini, OS tidak menampilkan banner saat TemuBarang sedang dibuka.
+ * Dipanggil sekali pada level modul App.js (sebelum komponen dirender).
+ */
+export function configureForegroundNotificationHandler() {
+  if (!notificationsSupported()) return false;
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    }),
+  });
+  return true;
+}
+
+/**
+ * Pasang listener notifikasi:
+ * - `addNotificationReceivedListener`: notifikasi diterima saat aplikasi foreground.
+ * - `addNotificationResponseReceivedListener`: pengguna mengetuk notifikasi saat aplikasi
+ *   masih berjalan (foreground maupun background).
+ * Mengembalikan fungsi cleanup yang memanggil `.remove()` pada kedua subscription.
+ */
+export function subscribeToNotificationEvents({ onReceived, onResponse } = {}) {
+  if (!notificationsSupported()) return () => {};
+  const receivedSubscription = Notifications.addNotificationReceivedListener(notification => {
+    onReceived?.(notification);
+  });
+  const responseSubscription = Notifications.addNotificationResponseReceivedListener(response => {
+    onResponse?.(response);
+  });
+  return () => {
+    receivedSubscription?.remove?.();
+    responseSubscription?.remove?.();
+  };
+}
+
+/**
+ * Cold start: ketika proses aplikasi sudah dihentikan lalu dibuka melalui tap notifikasi,
+ * listener belum terpasang saat tap terjadi. Respons terakhir dibaca dengan
+ * `getLastNotificationResponseAsync()`.
+ */
+export async function getColdStartNotificationResponse() {
+  if (!notificationsSupported()) return null;
+  try {
+    return (await Notifications.getLastNotificationResponseAsync()) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Hapus respons terakhir agar tidak diproses ulang ketika aplikasi dibuka berikutnya. */
+export async function clearHandledNotificationResponse() {
+  if (!notificationsSupported()) return;
+  try {
+    await Notifications.clearLastNotificationResponseAsync?.();
+  } catch {
+    // Tidak semua versi/platform menyediakan API ini; abaikan dengan aman.
+  }
+}
