@@ -31,6 +31,16 @@ test('Week 12 Task 01/02: nama tampilan hanya dipakai untuk akun yang menyimpann
   assert.equal(getDisplayNameForUser(preferences, null), 'Mahasiswa');
 });
 
+test('Week 12 Task 02: fallback aman untuk input preferensi rusak dan batas panjang displayName', () => {
+  assert.deepEqual(normalizePreferences(['corrupt-array']), { ...DEFAULT_PREFERENCES });
+  assert.deepEqual(normalizePreferences('invalid-string'), { ...DEFAULT_PREFERENCES });
+  const longName = 'A'.repeat(80);
+  const normalized = normalizePreferences({ compactMode: true, displayName: `  ${longName}  `, displayNameUserId: 7 });
+  assert.equal(normalized.compactMode, true);
+  assert.equal(normalized.displayName.length, 60);
+  assert.equal(normalized.displayNameUserId, '7');
+});
+
 test('Week 12 Task 03: transisi background ke active memicu foreground handler', () => {
   assert.deepEqual(getAppStateTransition('background', 'active'), {
     changed: true,
