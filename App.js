@@ -9,7 +9,8 @@
  * Week 9: GET, POST, PATCH, loading, error handling dan refresh pada laporan barang.
  * Week 10: GPS, peta laporan, reverse geocoding, geofencing dan optimasi baterai.
  */
-import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import React,{Profiler,useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import { createPerformanceTracker, formatProfilerLog } from './utils/performanceMonitor.mjs';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import useAppLifecycle from './hooks/useAppLifecycle';
 import { getDisplayNameForUser } from './utils/preferences.mjs';
@@ -210,6 +211,25 @@ function AppContent(){
  const notificationHandlersRef=useRef({});
  const [lastNotificationEvent,setLastNotificationEvent]=useState(null);
  const [foregroundSync,setForegroundSync]=useState({reason:null,at:null});
+ const perfTrackerRef=useRef(null);
+ if(!perfTrackerRef.current)perfTrackerRef.current=createPerformanceTracker();
+ const [perfSummary,setPerfSummary]=useState(()=>({totalRenders:0,slowRenders:0,avgDurationMs:0,maxDurationMs:0,lastDurationMs:0}));
+
+ const onProfilerRender = useCallback((id, phase, actualDuration, baseDuration) => {
+  const entry = perfTrackerRef.current.recordRender({ id, phase, actualDuration, baseDuration });
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && entry.isSlow) {
+   console.log(formatProfilerLog(entry));
+  }
+ }, []);
+
+ const refreshPerfSummary = useCallback(() => {
+  setPerfSummary(perfTrackerRef.current.getSummary());
+ }, []);
+
+ const resetPerfSummary = useCallback(() => {
+  perfTrackerRef.current.reset();
+  setPerfSummary(perfTrackerRef.current.getSummary());
+ }, []);
 
  // Draft mengikuti nama global ketika akun dipulihkan atau berganti.
  useEffect(() => {
@@ -839,7 +859,7 @@ function AppContent(){
  if(booting)return <SafeAreaView style={styles.center}><ActivityIndicator size="large" color={primary}/><Text style={styles.muted}>Memeriksa sesi login...</Text></SafeAreaView>;
  if(!authenticated){
   const registering=screen==='register';
-  return <SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
+  return <Profiler id="AppMainContent" onRender={onProfilerRender}><SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
    <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
     <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
      <View style={[styles.authBox,{maxWidth:wide?520:460}]}>
@@ -899,10 +919,10 @@ function AppContent(){
      </View>
     </View>
    </Modal>
-  </SafeAreaView>;
+  </SafeAreaView></Profiler>;
  }
  const activeTab=['home','list','report','map'].includes(screen)?screen:['more','followup','sensor','profile','settings'].includes(screen)?'more':screen==='detail'||screen==='verify'||screen==='status'?'list':'home';
- return <SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
+ return <Profiler id="AppMainContent" onRender={onProfilerRender}><SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
   <Header/>
   {!isOnline && (
    <View style={styles.offlineBanner} accessibilityRole="alert" accessibilityLiveRegion="polite">
@@ -1193,7 +1213,17 @@ function AppContent(){
        <Text style={styles.hint}>Kondisi terminated tidak dikirim sebagai event change. Ketika aplikasi dibuka ulang, sesi dan preferensi dipulihkan melalui hydration, sedangkan notifikasi pembuka aplikasi dibaca saat cold start.</Text>
       </View>
       <StatusMessage message={message}/><StatusMessage message={error} error/>
-      <UIButton title="Kembali ke Profil" secondary onPress={()=>navigate('profile')}/>
+      <Text style={styles.label}>Performance & Memory Monitor (Week 13)</Text>
+       <View style={styles.profile}>
+        <Text style={styles.detailName}>Profiler Sesi Aktif</Text>
+        <Text style={styles.muted}>Total render: {perfSummary.totalRenders} • Render lambat (&gt;16.7ms): {perfSummary.slowRenders}</Text>
+        <Text style={styles.muted}>Rata-rata: {perfSummary.avgDurationMs} ms • Maks: {perfSummary.maxDurationMs} ms • Terakhir: {perfSummary.lastDurationMs} ms</Text>
+        <View style={styles.modalActions}>
+         <UIButton title="Segarkan Metrik" secondary onPress={refreshPerfSummary} style={{flex:1}}/>
+         <UIButton title="Reset Metrik" outline onPress={resetPerfSummary} style={{flex:1}}/>
+        </View>
+       </View>
+       <UIButton title="Kembali ke Profil" secondary onPress={()=>navigate('profile')}/>
      </>}
     </>)}
    </ScrollView>}
@@ -1209,7 +1239,7 @@ function AppContent(){
     </View>
    </View>
   </Modal>
- </SafeAreaView>;
+ </SafeAreaView></Profiler>;
 }
 
 const styles=StyleSheet.create({
