@@ -1,9 +1,9 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { View, TextInput, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../theme';
 
-export default function SearchBar({ value, onChangeText }) {
+function SearchBar({ value, onChangeText }) {
   return (
     <View style={styles.root}>
       <Ionicons name="search-outline" size={20} color="#8290A3" />
@@ -20,6 +20,8 @@ export default function SearchBar({ value, onChangeText }) {
     </View>
   );
 }
+
+export default memo(SearchBar);
 
 const styles = StyleSheet.create({
   root: { minHeight: 54, backgroundColor: theme.colors.surface, borderRadius: 16, borderWidth: 1, borderColor: theme.colors.border, paddingHorizontal: 16, marginTop: 16, marginBottom: 18, flexDirection: 'row', alignItems: 'center', gap: 11, ...theme.shadow.card },

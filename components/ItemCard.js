@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { View, Text, Image, Pressable, StyleSheet } from 'react-native';
+import React, { memo, useCallback, useMemo, useState } from 'react';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { resolveImageUrl } from '../services/api';
 import { theme } from '../theme';
@@ -12,15 +13,29 @@ const statusPalette = {
 };
 const typePalette = { Hilang: { bg: '#FFF0F2', fg: '#B9384B' }, Ditemukan: { bg: '#E9F7F1', fg: '#13845D' } };
 
-export default function ItemCard({ item, onPress, compact = false }) {
+function ItemCard({ item, onPress, compact = false }) {
   const colors = statusPalette[item.status] || statusPalette['Belum Ditemukan'];
   const typeColors = typePalette[item.jenisLaporan] || typePalette.Hilang;
   const [imgError, setImgError] = useState(false);
-  const resolvedUri = resolveImageUrl(item.image);
+  const resolvedUri = useMemo(() => resolveImageUrl(item.image), [item.image]);
   const showImage = Boolean(resolvedUri && !imgError && /^(https?:|file:)/.test(resolvedUri));
+  const handlePress = useCallback(() => {
+    onPress?.(item);
+  }, [onPress, item]);
+
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${item.nama}, jenis laporan ${item.jenisLaporan}, status penanganan ${item.status}, lokasi ${item.lokasi}`} accessibilityHint="Lihat informasi detail dan perkembangan penanganan barang" style={styles.card}>
-      {showImage ? <Image source={{ uri: resolvedUri }} style={styles.image} accessibilityLabel={`Foto ${item.nama}`} onError={() => setImgError(true)} /> : (
+    <Pressable onPress={handlePress} accessibilityRole="button" accessibilityLabel={`${item.nama}, jenis laporan ${item.jenisLaporan}, status penanganan ${item.status}, lokasi ${item.lokasi}`} accessibilityHint="Lihat informasi detail dan perkembangan penanganan barang" style={styles.card}>
+      {showImage ? (
+        <Image
+          source={{ uri: resolvedUri }}
+          style={styles.image}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          transition={120}
+          accessibilityLabel={`Foto ${item.nama}`}
+          onError={() => setImgError(true)}
+        />
+      ) : (
         <View style={styles.imagePlaceholder}><Ionicons name="cube-outline" size={28} color={theme.colors.primary} /></View>
       )}
       <View style={styles.content}>
@@ -36,6 +51,8 @@ export default function ItemCard({ item, onPress, compact = false }) {
     </Pressable>
   );
 }
+
+export default memo(ItemCard);
 
 const styles = StyleSheet.create({
   card: { backgroundColor: '#FFFFFF', borderRadius: 17, borderColor: theme.colors.border, borderWidth: 1, padding: 11, marginBottom: 10, flexDirection: 'row', alignItems: 'center', minHeight: 100, gap: 11, ...theme.shadow.card },

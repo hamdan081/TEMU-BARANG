@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { View, Pressable, Text, StyleSheet, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { categories } from '../models/Barang';
@@ -13,7 +13,7 @@ const categoryIcons = {
   Lainnya: 'cube-outline',
 };
 
-export default function CategoryList({ onSelect }) {
+function CategoryList({ onSelect }) {
   const { width } = useWindowDimensions();
   const cols = width < 350 ? 2 : width >= 768 ? 6 : 3;
   return (
@@ -33,6 +33,8 @@ export default function CategoryList({ onSelect }) {
     </View>
   );
 }
+
+export default memo(CategoryList);
 
 const styles = StyleSheet.create({
   section: { marginBottom: 20 },

@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import ItemCard from './ItemCard';
 import { theme } from '../theme';
 
-export default function LatestItems({ items, onOpen, onViewAll }) {
+function LatestItems({ items, onOpen, onViewAll }) {
+  const latestItems = useMemo(() => items.slice(0, 3), [items]);
   return (
     <View style={styles.section}>
       <View style={styles.heading}>
@@ -13,10 +14,12 @@ export default function LatestItems({ items, onOpen, onViewAll }) {
           <Text style={styles.actionText}>Lihat semua</Text><Ionicons name="arrow-forward" size={14} color={theme.colors.primary} />
         </Pressable>
       </View>
-      {items.length ? items.slice(0, 3).map(item => <ItemCard key={item.id} item={item} onPress={() => onOpen(item)} compact />) : <Text style={styles.empty}>Belum ada laporan barang.</Text>}
+      {latestItems.length ? latestItems.map(item => <ItemCard key={item.id} item={item} onPress={onOpen} compact />) : <Text style={styles.empty}>Belum ada laporan barang.</Text>}
     </View>
   );
 }
+
+export default memo(LatestItems);
 
 const styles = StyleSheet.create({
   section: { paddingBottom: 22 },

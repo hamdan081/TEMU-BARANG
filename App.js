@@ -10,12 +10,13 @@
  * Week 10: GPS, peta laporan, reverse geocoding, geofencing dan optimasi baterai.
  */
 import React,{Profiler,useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import { createPerformanceTracker, formatProfilerLog } from './utils/performanceMonitor.mjs';
+import { Image as ExpoImage } from 'expo-image';
+import { DEFAULT_PAGE_SIZE, addBoundedItem, createPerformanceTracker, formatProfilerLog, paginateItems } from './utils/performanceMonitor.mjs';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import useAppLifecycle from './hooks/useAppLifecycle';
 import { getDisplayNameForUser } from './utils/preferences.mjs';
-import { formatLifecycleTime, getAppStateLabel, getForegroundRefreshDecision, getForegroundRefreshLabel, isOnlineNetworkState } from './utils/appLifecycle.mjs';
-import { DETAIL_NOTIFICATION_TYPES, NOTIFICATION_SOURCES, getForegroundNotificationMessage, getNotificationData, getNotificationResponseKey, getNotificationSourceLabel, isDefaultNotificationAction, parseNotificationPayload, resolveNotificationTarget } from './utils/notificationRouting.mjs';
+import { getAppStateLabel } from './utils/appLifecycle.mjs';
+import * as Notifications from 'expo-notifications';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from './theme';
 import {
@@ -40,13 +41,22 @@ import {getCurrentLocationWithAddress} from './services/location';
 import {categories,handlingStatuses,reportTypes} from './models/Barang';
 import {API_BASE_URL,ApiError,registerUser,loginWithAPI,getProfile,logoutAPI,fetchBarang,createBarang,claimFoundBarang,updateBarang,deleteBarang,reportBarang,markReturned,uploadPhoto,resolveImageUrl,refreshAccessToken,setApiBaseUrl,getApiBaseUrl,getAutoDetectedHost} from './services/api';
 import {clearSession,getToken,saveSession,savePreference,getPreference,saveApiUrl,getSavedApiUrl} from './storage/session';
-import {registerForPushNotifications,syncSavedPushRegistration,sendTestPushNotification,configureForegroundNotificationHandler,subscribeToNotificationEvents,getColdStartNotificationResponse,clearHandledNotificationResponse} from './services/notifications';
+import {registerForPushNotifications,syncSavedPushRegistration,sendTestPushNotification} from './services/notifications';
 
-// Week 11 Task 03: Notifications.setNotificationHandler() dipasang sekali sebelum komponen dirender
-// agar notifikasi tetap tampil sebagai banner ketika aplikasi berada di foreground.
-configureForegroundNotificationHandler();
+if (Platform.OS !== 'web') {
+ Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+   shouldShowBanner: true,
+   shouldShowList: true,
+   shouldPlaySound: true,
+   shouldSetBadge: false,
+  }),
+ });
+}
 
 const primary=theme.colors.primary;
+const IS_DEV=typeof __DEV__!=='undefined'&&__DEV__;
+const itemKeyExtractor=item=>String(item.id);
 const blankForm={nama:'',kategori:'Elektronik',lokasi:'',deskripsi:'',jenisLaporan:'Hilang',image:'',verificationSecret:'',latitude:null,longitude:null,accuracy:null,alamat:''};
 
 function UIButton({title,onPress,secondary=false,disabled=false,danger=false,loading=false,style,accessibilityLabel,accessibilityHint}){
@@ -208,16 +218,32 @@ function AppContent(){
  const [pushError,setPushError]=useState('');
  const pendingNotificationRef=useRef(null);
  const handledNotificationIdsRef=useRef(new Set());
- const notificationHandlersRef=useRef({});
- const [lastNotificationEvent,setLastNotificationEvent]=useState(null);
- const [foregroundSync,setForegroundSync]=useState({reason:null,at:null});
+ const isMountedRef=useRef(true);
+ const testConnectionAbortRef=useRef(null);
+ const testConnectionTimerRef=useRef(null);
  const perfTrackerRef=useRef(null);
  if(!perfTrackerRef.current)perfTrackerRef.current=createPerformanceTracker();
+ const [visibleCount,setVisibleCount]=useState(DEFAULT_PAGE_SIZE);
  const [perfSummary,setPerfSummary]=useState(()=>({totalRenders:0,slowRenders:0,avgDurationMs:0,maxDurationMs:0,lastDurationMs:0}));
+
+ useEffect(() => {
+  isMountedRef.current = true;
+  return () => {
+   isMountedRef.current = false;
+   if (testConnectionTimerRef.current) {
+    clearTimeout(testConnectionTimerRef.current);
+    testConnectionTimerRef.current = null;
+   }
+   if (testConnectionAbortRef.current) {
+    testConnectionAbortRef.current.abort();
+    testConnectionAbortRef.current = null;
+   }
+  };
+ }, []);
 
  const onProfilerRender = useCallback((id, phase, actualDuration, baseDuration) => {
   const entry = perfTrackerRef.current.recordRender({ id, phase, actualDuration, baseDuration });
-  if (typeof __DEV__ !== 'undefined' && __DEV__ && entry.isSlow) {
+  if (IS_DEV && entry.isSlow) {
    console.log(formatProfilerLog(entry));
   }
  }, []);
@@ -345,19 +371,18 @@ function AppContent(){
   }
  },[guarded]);
 
- // Week 12 Task 03: ketika aplikasi kembali active, periksa koneksi internet terlebih dahulu.
- // Daftar laporan hanya dimuat ulang jika pengguna sudah login dan perangkat online.
+ // Week 12 Task 03: ketika aplikasi kembali ke foreground, sinkronkan daftar laporan
+ // jika pengguna sudah login dan perangkat sedang online.
  const refreshOnForeground=useCallback(async()=>{
-  let online=false;
+  if(!authenticated||loadingItems)return;
   try{
-   online=isOnlineNetworkState(await NetInfo.fetch());
+   const networkState=await NetInfo.fetch();
+   const online=Boolean(networkState.isConnected&&networkState.isInternetReachable!==false);
    setIsOnline(online);
+   if(online)await refreshItems();
   }catch{}
-  const decision=getForegroundRefreshDecision({authenticated,online,loading:loadingItems});
-  setForegroundSync({reason:decision.reason,at:Date.now()});
-  if(decision.shouldRefresh)await refreshItems();
  },[authenticated,loadingItems,refreshItems]);
- const {appState,previousAppState,lastChangedAt}=useAppLifecycle({onForeground:refreshOnForeground});
+ const {appState}=useAppLifecycle({onForeground:refreshOnForeground});
 
  // Week 6 Task 02 & Task 03: Retry mechanism dengan pencegahan request ganda dan pengecekan koneksi
  const handleRetry=useCallback(async()=>{
@@ -450,90 +475,64 @@ function AppContent(){
   return () => { active = false; };
  }, [authenticated]);
 
- // Week 11 Task 03: payload `type` + `barangId` menentukan tujuan navigasi.
- // Jika sesi belum pulih (cold start) atau pengguna belum login, payload disimpan lalu diproses setelah login.
+ // Week 11 Task 03: respons tap membuka laporan yang ditunjuk payload; initial response menangani cold start.
  const handleNotificationData = useCallback(async data => {
-  const target = resolveNotificationTarget(data, { currentUserId: authUser?.id });
-  if (target.action === 'wait-auth') {
+  if (!data || typeof data !== 'object') return;
+  if (!authUser) {
    pendingNotificationRef.current = data;
    return;
   }
-  if (target.action === 'ignore') return;
-  if (target.action === 'home') {
-   setSelected(null);
+  if (data.recipientUserId && Number(data.recipientUserId) !== Number(authUser.id)) return;
+  if (data.type === 'push_test') {
    setScreen('home');
-   setError('');
    setMessage('Notifikasi uji dari backend berhasil dibuka.');
    return;
   }
+  if (!['barang_match','claim_update','return_completed'].includes(data.type)) return;
+  const targetId = Number(data.barangId);
+  if (!Number.isInteger(targetId) || targetId <= 0) return;
   try {
-   // Ambil data terbaru langsung agar request ini tidak dibatalkan oleh refresh lain (mis. AppState active).
-   const latestItems = await guarded(() => fetchBarang());
-   const list = Array.isArray(latestItems) ? latestItems : [];
-   setItems(list);
-   const report = list.find(item => Number(item.id) === target.barangId);
-   if (report) {
-    setSelected(report);
+   const latestItems = await refreshItems();
+   const target = latestItems.find(item => Number(item.id) === targetId);
+   if (target) {
+    setSelected(target);
     setScreen('detail');
     setError('');
     setMessage('Laporan dibuka dari notifikasi TemuBarang.');
    } else {
-    setSelected(null);
     setScreen('list');
     setMessage('Laporan dari notifikasi tidak ditemukan atau sudah tidak tersedia.');
    }
-  } catch (notificationError) {
-   if (notificationError?.status === 401) return;
+  } catch {
    setScreen('list');
    setError('Tidak dapat membuka laporan dari notifikasi. Periksa koneksi dan coba lagi.');
   }
- }, [authUser, guarded]);
-
- // Tap notifikasi (background) maupun respons cold start masuk ke handler yang sama.
- const handleNotificationResponse = useCallback(async (response, source) => {
-  if (!response || !isDefaultNotificationAction(response)) return;
-  const responseKey = getNotificationResponseKey(response);
-  if (responseKey && handledNotificationIdsRef.current.has(responseKey)) return;
-  if (responseKey) handledNotificationIdsRef.current.add(responseKey);
-  const data = getNotificationData(response);
-  setLastNotificationEvent({ source, type: parseNotificationPayload(data)?.type || 'tidak dikenal', at: Date.now() });
-  await handleNotificationData(data);
-  // Respons sudah ditangani: jangan diproses ulang ketika aplikasi dibuka berikutnya.
-  clearHandledNotificationResponse();
- }, [handleNotificationData]);
-
- // Foreground: notifikasi tampil via setNotificationHandler, lalu aplikasi memberi pesan dan menyegarkan daftar.
- const handleForegroundNotification = useCallback(notification => {
-  const data = getNotificationData(notification);
-  const payload = parseNotificationPayload(data);
-  if (!payload) return;
-  if (authUser && payload.recipientUserId && payload.recipientUserId !== Number(authUser.id)) return;
-  setLastNotificationEvent({ source: NOTIFICATION_SOURCES.FOREGROUND, type: payload.type, at: Date.now() });
-  const foregroundMessage = getForegroundNotificationMessage(data);
-  if (foregroundMessage) { setError(''); setMessage(foregroundMessage); }
-  // Pengguna tidak dipindahkan paksa; daftar laporan cukup diperbarui di belakang layar.
-  if (authUser && DETAIL_NOTIFICATION_TYPES.includes(payload.type)) refreshItems();
  }, [authUser, refreshItems]);
 
- // Handler terbaru disimpan di ref agar listener cukup dipasang sekali (tanpa subscribe ulang tiap render).
- notificationHandlersRef.current = { onReceived: handleForegroundNotification, onResponse: handleNotificationResponse };
+ const handleNotificationResponse = useCallback(async response => {
+  const identifier = response?.notification?.request?.identifier;
+  if (identifier && handledNotificationIdsRef.current.has(identifier)) return;
+  if (identifier) addBoundedItem(handledNotificationIdsRef.current, identifier, 200);
+  const data = response?.notification?.request?.content?.data;
+  await handleNotificationData(data);
+  Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+ }, [handleNotificationData]);
 
  useEffect(() => {
-  const unsubscribe = subscribeToNotificationEvents({
-   onReceived: notification => notificationHandlersRef.current.onReceived?.(notification),
-   onResponse: response => notificationHandlersRef.current.onResponse?.(response, NOTIFICATION_SOURCES.BACKGROUND),
+  if (Platform.OS === 'web') return undefined;
+  const receivedSubscription = Notifications.addNotificationReceivedListener(notification => {
+   const data = notification?.request?.content?.data;
+   if (data?.type === 'barang_match') setMessage('Ada kemungkinan barang cocok dengan laporan kehilanganmu. Ketuk notifikasi untuk melihat detail.');
   });
-  // Cold start: aplikasi dibuka dari notifikasi setelah prosesnya dihentikan.
-  let cancelled = false;
-  getColdStartNotificationResponse().then(response => {
-   if (!cancelled && response) notificationHandlersRef.current.onResponse?.(response, NOTIFICATION_SOURCES.COLD_START);
-  });
-  // Cleanup: subscribeToNotificationEvents memanggil .remove() pada kedua listener.
+  const responseSubscription = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
+  Notifications.getLastNotificationResponseAsync().then(response => {
+   if (response) handleNotificationResponse(response);
+  }).catch(() => {});
   return () => {
-   cancelled = true;
-   unsubscribe();
+   receivedSubscription.remove();
+   responseSubscription.remove();
   };
- }, []);
+ }, [handleNotificationResponse]);
 
  useEffect(() => {
   if (authenticated && pendingNotificationRef.current) {
@@ -559,23 +558,28 @@ function AppContent(){
  const handleTestConnection=async()=>{
   const target=(customApiUrl||'').trim().replace(/\/$/,'');
   if(!target){setTestStatus('❌ Masukkan URL server terlebih dahulu.');return;}
+  if(testConnectionTimerRef.current){clearTimeout(testConnectionTimerRef.current);testConnectionTimerRef.current=null;}
+  if(testConnectionAbortRef.current){testConnectionAbortRef.current.abort();testConnectionAbortRef.current=null;}
   setTestingConnection(true);
   setTestStatus('⏳ Menguji koneksi...');
-  let timer;
+  const controller=new AbortController();
+  testConnectionAbortRef.current=controller;
+  testConnectionTimerRef.current=setTimeout(()=>controller.abort(),4000);
   try{
-   const controller=new AbortController();
-   timer=setTimeout(()=>controller.abort(),4000);
    const res=await fetch(`${target}/barang`,{signal:controller.signal});
+   if(!isMountedRef.current)return;
    if(res.status===401||res.status===200||res.ok){
     setTestStatus('✅ Berhasil terhubung ke server TemuBarang!');
    }else{
     setTestStatus(`⚠️ Server merespons (HTTP ${res.status})`);
    }
   }catch(err){
+   if(!isMountedRef.current)return;
    setTestStatus('❌ Gagal terhubung. Pastikan laptop & HP di Wi-Fi yang sama dan server aktif.');
   }finally{
-   if(timer)clearTimeout(timer);
-   setTestingConnection(false);
+   if(testConnectionTimerRef.current){clearTimeout(testConnectionTimerRef.current);testConnectionTimerRef.current=null;}
+   if(testConnectionAbortRef.current===controller)testConnectionAbortRef.current=null;
+   if(isMountedRef.current)setTestingConnection(false);
   }
  };
  const doRegister=async()=>{
@@ -711,9 +715,20 @@ function AppContent(){
   setBusy(false);
  };
  const doLogout = logout;
- const navigate=target=>{setScreen(target);setError('');setMessage('');};
- const selectItem=item=>{setSelected(item);navigate('detail');};
- const startReport=jenisLaporan=>{setEditingReportId(null);setForm({...blankForm,jenisLaporan});setSelectedImage(null);setSelectedImageBase64(null);setError('');setMessage('');navigate('report');};
+ const navigate=useCallback(target=>{
+  setScreen(target);
+  setError('');
+  setMessage('');
+  if(target==='settings'&&perfTrackerRef.current){
+   setPerfSummary(perfTrackerRef.current.getSummary());
+  }
+ },[]);
+ const selectItem=useCallback(item=>{setSelected(item);navigate('detail');},[navigate]);
+ const startReport=useCallback(jenisLaporan=>{setEditingReportId(null);setForm({...blankForm,jenisLaporan});setSelectedImage(null);setSelectedImageBase64(null);setError('');setMessage('');navigate('report');},[navigate]);
+ const handleLostAction=useCallback(()=>startReport('Hilang'),[startReport]);
+ const handleFoundAction=useCallback(()=>startReport('Ditemukan'),[startReport]);
+ const handleOpenList=useCallback(()=>navigate('list'),[navigate]);
+ const handleBottomNavSelect=useCallback(target=>{if(target==='report')startReport('Hilang');else navigate(target);},[startReport,navigate]);
  const changeReport=(key,value)=>setForm(previous=>key==='lokasi'?({...previous,lokasi:value,alamat:'',latitude:null,longitude:null,accuracy:null}):key==='jenisLaporan'?({...previous,jenisLaporan:value,verificationSecret:value==='Ditemukan'?'':previous.verificationSecret}):({...previous,[key]:value}));
  const startEditReport=target=>{
   if(!target||Number(target.ownerId)!==Number(authUser?.id)||target.matchedReportId||target.status==='Selesai Dikembalikan')return;
@@ -853,13 +868,35 @@ function AppContent(){
  const claimableLostReports=useMemo(()=>items.filter(item=>item.jenisLaporan==='Hilang'&&Number(item.ownerId)===Number(authUser?.id)&&item.status==='Belum Ditemukan'&&!item.matchedReportId),[items,authUser?.id]);
  const matchAlerts=useMemo(()=>claimableLostReports.flatMap(report=>findPotentialMatches(report,items,{viewerId:authUser?.id,threshold:30,limit:3}).map(match=>({lostReport:report,...match}))).slice(0,5),[claimableLostReports,items,authUser?.id]);
  const pairedReport=useMemo(()=>selected?.matchedReportId?items.find(item=>Number(item.id)===Number(selected.matchedReportId))||null:null,[selected?.matchedReportId,items]);
- const chooseCategory=cat=>{setCategory(cat);setStatusFilter('Semua');navigate('list');};
- const cover=(child)=> <View style={[styles.pageContent,{maxWidth:wide?860:600,paddingHorizontal:wide?30:18}]}>{child}</View>;
+ const chooseCategory=useCallback(cat=>{setCategory(cat);setStatusFilter('Semua');navigate('list');},[navigate]);
+ const pendingConfirmCount=useMemo(()=>items.filter(item=>Number(item.ownerId)===Number(authUser?.id)&&item.jenisLaporan==='Hilang'&&item.status==='Menunggu Pengambilan').length,[items,authUser?.id]);
+ const otherFoundCount=useMemo(()=>items.filter(item=>item.jenisLaporan==='Ditemukan'&&item.ownerId!==authUser?.id&&item.status==='Menunggu Pemilik').length,[items,authUser?.id]);
+ const paginatedList=useMemo(()=>paginateItems(filtered,visibleCount),[filtered,visibleCount]);
+ useEffect(()=>{setVisibleCount(DEFAULT_PAGE_SIZE);},[search,category,typeFilter,statusFilter]);
+ const handleLoadMore=useCallback(()=>{
+  setVisibleCount(prev=>(prev<filtered.length?prev+DEFAULT_PAGE_SIZE:prev));
+ },[filtered.length]);
+ const renderListItem=useCallback(({item})=><ItemCard item={item} compact={compactMode} onPress={selectItem}/>,[compactMode,selectItem]);
+ const renderFollowUpItem=useCallback(({item})=>{
+  const info=getFollowUpInfo(item,authUser?.id);
+  return <View style={styles.followUpCard}>
+   <View style={styles.followUpCardTop}><Text style={styles.followUpItemName}>{item.nama}</Text><Text style={styles.followUpType}>{item.jenisLaporan==='Hilang'?'Barang Hilang':'Barang Ditemukan'}</Text></View>
+   <Text style={styles.followUpStatus}>{item.status}</Text>
+   <Text style={styles.followUpActionTitle}>{info.title}</Text>
+   <Text style={styles.followUpDescription}>{info.description}</Text>
+   <Text style={styles.followUpMeta}>📍 {item.lokasi}  •  Pelapor: {item.pelapor}</Text>
+   <UIButton title={busy&&info.kind==='confirm'?'Memproses...':info.button} disabled={busy} loading={busy&&info.kind==='confirm'} secondary={info.kind!=='confirm'} onPress={()=>{
+    if(info.kind==='confirm')Alert.alert('Konfirmasi Pengembalian','Pastikan barang benar-benar sudah diterima pemilik sebelum menyelesaikan laporan.',[{text:'Belum',style:'cancel'},{text:'Ya, sudah diterima',onPress:()=>completeReturn(item)}]);
+    else {setSelected(item);navigate('detail');}
+   }}/>
+  </View>;
+ },[authUser?.id,busy,completeReturn,navigate]);
+ const cover=useCallback((child)=><View style={[styles.pageContent,{maxWidth:wide?860:600,paddingHorizontal:wide?30:18}]}>{child}</View>,[wide]);
 
  if(booting)return <SafeAreaView style={styles.center}><ActivityIndicator size="large" color={primary}/><Text style={styles.muted}>Memeriksa sesi login...</Text></SafeAreaView>;
  if(!authenticated){
   const registering=screen==='register';
-  return <Profiler id="AppMainContent" onRender={onProfilerRender}><SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
+  return <SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
    <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
     <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
      <View style={[styles.authBox,{maxWidth:wide?520:460}]}>
@@ -919,7 +956,7 @@ function AppContent(){
      </View>
     </View>
    </Modal>
-  </SafeAreaView></Profiler>;
+  </SafeAreaView>;
  }
  const activeTab=['home','list','report','map'].includes(screen)?screen:['more','followup','sensor','profile','settings'].includes(screen)?'more':screen==='detail'||screen==='verify'||screen==='status'?'list':'home';
  return <Profiler id="AppMainContent" onRender={onProfilerRender}><SafeAreaView style={styles.page}><StatusBar barStyle="dark-content"/>
@@ -939,8 +976,8 @@ function AppContent(){
     <Text style={styles.muted}>Laporan yang masih perlu diperhatikan, mulai dari pencocokan barang hingga konfirmasi pengembalian.</Text>
     <View style={styles.followUpSummary}>
      <View style={styles.followUpSummaryCell}><Text style={styles.followUpCount}>{followUpItems.length}</Text><Text style={styles.followUpSummaryLabel}>Laporan aktif</Text></View>
-     <View style={styles.followUpSummaryCell}><Text style={styles.followUpCount}>{items.filter(item=>Number(item.ownerId)===Number(authUser.id)&&item.jenisLaporan==='Hilang'&&item.status==='Menunggu Pengambilan').length}</Text><Text style={styles.followUpSummaryLabel}>Perlu konfirmasi</Text></View>
-     <View style={styles.followUpSummaryCell}><Text style={styles.followUpCount}>{items.filter(item=>item.jenisLaporan==='Ditemukan'&&item.ownerId!==authUser.id&&item.status==='Menunggu Pemilik').length}</Text><Text style={styles.followUpSummaryLabel}>Barang temuan</Text></View>
+     <View style={styles.followUpSummaryCell}><Text style={styles.followUpCount}>{pendingConfirmCount}</Text><Text style={styles.followUpSummaryLabel}>Perlu konfirmasi</Text></View>
+     <View style={styles.followUpSummaryCell}><Text style={styles.followUpCount}>{otherFoundCount}</Text><Text style={styles.followUpSummaryLabel}>Barang temuan</Text></View>
     </View>
     {matchAlerts.length>0&&<View style={styles.matchPanel}><Text style={styles.matchPanelTitle}>Potensi Kecocokan Laporan</Text><Text style={styles.matchPanelHint}>Ada laporan temuan yang memiliki kemiripan dengan laporan kehilangan milikmu. Periksa detailnya sebelum mengajukan klaim.</Text>{matchAlerts.map(match=><View key={`${match.lostReport.id}-${match.item.id}`} style={styles.matchRow}><View style={{flex:1}}><Text style={styles.matchItemName}>{match.item.nama}</Text><Text style={styles.matchItemMeta}>Cocok dengan: {match.lostReport.nama}</Text><Text style={styles.matchScore}>Skor kemiripan: {match.score}/100</Text></View><UIButton title="Periksa" secondary onPress={()=>selectItem(match.item)} style={styles.matchAction}/></View>)}</View>}
     <View style={styles.listRefreshRow}>
@@ -951,20 +988,7 @@ function AppContent(){
     </View>
    </>)}
    {loadingItems&&items.length===0?cover(<LoadingStateView message="Memuat tindak lanjut laporan..."/>):itemsError?cover(<ErrorStateView error={itemsErrorObj} isOffline={!isOnline} onRetry={handleRetry} retrying={loadingItems}/>):followUpItems.length===0?cover(<EmptyStateView title="Tidak Ada Tindak Lanjut" message="Semua laporan sudah selesai ditangani. Jika ada barang baru, kamu bisa membuat laporan."/>):(
-    <FlatList data={followUpItems} keyExtractor={item=>String(item.id)} contentContainerStyle={[styles.listContent,{maxWidth:wide?860:600,paddingHorizontal:wide?30:18}]} refreshing={loadingItems} onRefresh={handleRetry} renderItem={({item})=>{
-     const info=getFollowUpInfo(item,authUser.id);
-     return <View style={styles.followUpCard}>
-      <View style={styles.followUpCardTop}><Text style={styles.followUpItemName}>{item.nama}</Text><Text style={styles.followUpType}>{item.jenisLaporan==='Hilang'?'Barang Hilang':'Barang Ditemukan'}</Text></View>
-      <Text style={styles.followUpStatus}>{item.status}</Text>
-      <Text style={styles.followUpActionTitle}>{info.title}</Text>
-      <Text style={styles.followUpDescription}>{info.description}</Text>
-      <Text style={styles.followUpMeta}>📍 {item.lokasi}  •  Pelapor: {item.pelapor}</Text>
-      <UIButton title={busy&&info.kind==='confirm'?'Memproses...':info.button} disabled={busy} loading={busy&&info.kind==='confirm'} secondary={info.kind!=='confirm'} onPress={()=>{
-       if(info.kind==='confirm')Alert.alert('Konfirmasi Pengembalian','Pastikan barang benar-benar sudah diterima pemilik sebelum menyelesaikan laporan.',[{text:'Belum',style:'cancel'},{text:'Ya, sudah diterima',onPress:()=>completeReturn(item)}]);
-       else {setSelected(item);navigate('detail');}
-      }}/>
-     </View>;
-    }}/>
+    <FlatList data={followUpItems} keyExtractor={itemKeyExtractor} contentContainerStyle={[styles.listContent,{maxWidth:wide?860:600,paddingHorizontal:wide?30:18}]} refreshing={loadingItems} onRefresh={handleRetry} renderItem={renderFollowUpItem} initialNumToRender={8} maxToRenderPerBatch={6} windowSize={5} removeClippedSubviews={Platform.OS==='android'}/>
    )}
   </View> : screen==='list' ? <View style={styles.flex}>
     {cover(<>
@@ -999,16 +1023,19 @@ function AppContent(){
       )
      )
     ) : (
-     <FlatList data={filtered} keyExtractor={item=>String(item.id)} renderItem={({item})=><ItemCard item={item} compact={compactMode} onPress={()=>selectItem(item)}/>}
+     <FlatList data={paginatedList.visibleItems} keyExtractor={itemKeyExtractor} renderItem={renderListItem}
       contentContainerStyle={[styles.listContent,{maxWidth:wide?860:600,paddingHorizontal:wide?30:18}]}
-      refreshing={loadingItems} onRefresh={handleRetry} />
+      refreshing={loadingItems} onRefresh={handleRetry}
+      onEndReached={handleLoadMore} onEndReachedThreshold={0.4}
+      initialNumToRender={8} maxToRenderPerBatch={6} windowSize={5} removeClippedSubviews={Platform.OS==='android'}
+      ListFooterComponent={<Text style={[styles.hint,{textAlign:'center',marginTop:8,marginBottom:12}]}>{paginatedList.hasMore?`Menampilkan ${paginatedList.visibleItems.length} dari ${paginatedList.totalCount} laporan. Gulir untuk memuat lagi...`:`Semua ${paginatedList.totalCount} laporan ditampilkan.`}</Text>} />
     )}
    </View> :
    <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:30}}>
     {cover(<>
      {screen==='home'&&<>
       <SearchBar value={search} onChangeText={setSearch}/>
-      <ActionMenu onLost={()=>startReport('Hilang')} onFound={()=>startReport('Ditemukan')}/>
+      <ActionMenu onLost={handleLostAction} onFound={handleFoundAction}/>
       <Pressable onPress={()=>navigate('sensor')} accessibilityRole="button" accessibilityLabel="Fitur Keamanan Pengaman Meja" style={styles.guardBanner}>
        <View style={styles.guardIconWrap}><Ionicons name="shield-checkmark-outline" size={23} color={theme.colors.success}/></View>
        <View style={{flex:1}}>
@@ -1101,7 +1128,7 @@ function AppContent(){
         </View>
        ) : (
         <View style={styles.previewContainer}>
-         <Image source={{uri:selectedImage||resolveImageUrl(form.image)}} style={styles.previewImage} accessibilityLabel="Preview foto barang yang dipilih" resizeMode="cover"/>
+         <ExpoImage source={{uri:selectedImage||resolveImageUrl(form.image)}} style={styles.previewImage} contentFit="cover" cachePolicy="memory-disk" transition={120} accessibilityLabel="Preview foto barang yang dipilih"/>
          <View style={styles.previewActions}>
           <Pressable onPress={changePhotoChoice} accessibilityRole="button" accessibilityLabel="Ganti foto barang" style={[styles.previewBtn,styles.previewBtnChange]}>
            <Text style={styles.previewBtnChangeText}>🔄 Ganti Foto</Text>
@@ -1123,7 +1150,7 @@ function AppContent(){
       <Text style={styles.heading} accessibilityRole="header">Detail Barang</Text>
       {Boolean(selected.image) && (
        <View style={styles.detailImageContainer}>
-        <Image source={{uri:resolveImageUrl(selected.image)}} style={styles.detailImage} accessibilityLabel={`Foto ${selected.nama}`} resizeMode="cover"/>
+        <ExpoImage source={{uri:resolveImageUrl(selected.image)}} style={styles.detailImage} contentFit="cover" cachePolicy="memory-disk" transition={120} accessibilityLabel={`Foto ${selected.nama}`}/>
        </View>
       )}
       <Text style={styles.detailName}>{selected.nama}</Text>
@@ -1184,7 +1211,6 @@ function AppContent(){
       <UIButton title="Buka Pengaturan Aplikasi" outline onPress={()=>navigate('settings')}/>
       <Text style={styles.label}>Push Notification (Week 11)</Text>
       <Text style={styles.hint}>Status perangkat: {pushStatus}. Aktifkan notifikasi untuk menerima informasi ketika ada barang temuan yang mungkin cocok dengan laporan kehilanganmu.</Text>
-      <Text style={styles.hint} accessibilityLiveRegion="polite">Respons notifikasi terakhir: {getNotificationSourceLabel(lastNotificationEvent?.source)}{lastNotificationEvent?` · tipe ${lastNotificationEvent.type} · ${formatLifecycleTime(lastNotificationEvent.at)}`:''}</Text>
       <StatusMessage message={pushError} error/>
       <UIButton title={pushBusy?'Memproses...':pushStatus==='Aktif'?'Kirim Notifikasi Uji':'Aktifkan Notifikasi'} secondary disabled={pushBusy} loading={pushBusy} onPress={handlePushAction}/>
       <StatusMessage message={error} error/>
@@ -1203,31 +1229,28 @@ function AppContent(){
       <Choice label={compactMode?'Mode ringkas: aktif':'Mode ringkas: nonaktif'} selected={compactMode} disabled={preferenceBusy} onPress={handleToggleCompactMode}/>
       <Text style={styles.hint}>Preferensi mode ringkas dipulihkan ketika aplikasi dimulai kembali. Access Token dan Refresh Token tetap disimpan terpisah di SecureStore.</Text>
       <Text style={styles.label}>App Lifecycle · React Native AppState</Text>
-      <View style={styles.profile} accessibilityLiveRegion="polite">
+      <View style={styles.profile}>
        <Text style={styles.detailName}>{getAppStateLabel(appState)}</Text>
-       <Text style={styles.muted}>Status sebelumnya: {previousAppState?getAppStateLabel(previousAppState):'-'} · Perubahan terakhir: {formatLifecycleTime(lastChangedAt)}</Text>
-       <Text style={styles.muted}>Koneksi saat ini: {isOnline?'Online':'Offline'}</Text>
-       <Text style={styles.muted}>Sinkronisasi foreground: {getForegroundRefreshLabel(foregroundSync.reason)}{foregroundSync.at?` (${formatLifecycleTime(foregroundSync.at)})`:''}</Text>
        <Text style={styles.hint}>Saat aplikasi kembali ke foreground setelah background/inactive, TemuBarang memeriksa koneksi dan memperbarui daftar laporan jika pengguna sudah login.</Text>
        <Text style={styles.hint}>Listener AppState dilepas saat komponen utama dibersihkan agar tidak terjadi listener ganda.</Text>
-       <Text style={styles.hint}>Kondisi terminated tidak dikirim sebagai event change. Ketika aplikasi dibuka ulang, sesi dan preferensi dipulihkan melalui hydration, sedangkan notifikasi pembuka aplikasi dibaca saat cold start.</Text>
+      </View>
+      <Text style={styles.label}>Performance & Memory Monitor (Week 13)</Text>
+      <View style={styles.profile}>
+       <Text style={styles.detailName}>Profiler Sesi Aktif</Text>
+       <Text style={styles.muted}>Total render: {perfSummary.totalRenders} • Render lambat (&gt;16.7ms): {perfSummary.slowRenders}</Text>
+       <Text style={styles.muted}>Rata-rata: {perfSummary.avgDurationMs} ms • Maks: {perfSummary.maxDurationMs} ms • Terakhir: {perfSummary.lastDurationMs} ms</Text>
+       <Text style={styles.hint}>Optimasi aktif: React.memo komponen daftar, FlatList windowing &amp; pagination ({DEFAULT_PAGE_SIZE}/halaman), Expo Image memory-disk cache, dan cleanup listener/timer/request.</Text>
+       <View style={styles.modalActions}>
+        <UIButton title="Segarkan Metrik" secondary onPress={refreshPerfSummary} style={{flex:1}}/>
+        <UIButton title="Reset Metrik" outline onPress={resetPerfSummary} style={{flex:1}}/>
+       </View>
       </View>
       <StatusMessage message={message}/><StatusMessage message={error} error/>
-      <Text style={styles.label}>Performance & Memory Monitor (Week 13)</Text>
-       <View style={styles.profile}>
-        <Text style={styles.detailName}>Profiler Sesi Aktif</Text>
-        <Text style={styles.muted}>Total render: {perfSummary.totalRenders} • Render lambat (&gt;16.7ms): {perfSummary.slowRenders}</Text>
-        <Text style={styles.muted}>Rata-rata: {perfSummary.avgDurationMs} ms • Maks: {perfSummary.maxDurationMs} ms • Terakhir: {perfSummary.lastDurationMs} ms</Text>
-        <View style={styles.modalActions}>
-         <UIButton title="Segarkan Metrik" secondary onPress={refreshPerfSummary} style={{flex:1}}/>
-         <UIButton title="Reset Metrik" outline onPress={resetPerfSummary} style={{flex:1}}/>
-        </View>
-       </View>
-       <UIButton title="Kembali ke Profil" secondary onPress={()=>navigate('profile')}/>
+      <UIButton title="Kembali ke Profil" secondary onPress={()=>navigate('profile')}/>
      </>}
     </>)}
    </ScrollView>}
-  <BottomNav active={activeTab} onSelect={target=>{if(target==='report')startReport('Hilang');else navigate(target);}}/>
+  <BottomNav active={activeTab} onSelect={handleBottomNavSelect}/>
   <ReportLocationPicker visible={showLocationPicker} initialCoordinate={form.latitude!==null&&form.longitude!==null?{latitude:form.latitude,longitude:form.longitude}:null} initialAddress={form.alamat} initialAccuracy={form.accuracy} onClose={()=>setShowLocationPicker(false)} onSelect={location=>{setForm(previous=>({...previous,lokasi:location.lokasi,alamat:location.address||'',latitude:location.latitude,longitude:location.longitude,accuracy:location.accuracy}));setMessage('Titik lokasi barang berhasil dipilih dari peta.');}}/>
   <Modal visible={showFlagModal} transparent animationType="fade" onRequestClose={()=>setShowFlagModal(false)}>
    <View style={styles.modalOverlay}>

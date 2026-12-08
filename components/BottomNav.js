@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { View, Pressable, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../theme';
@@ -11,7 +11,7 @@ const tabs = [
   ['more', 'grid-outline', 'Lainnya'],
 ];
 
-export default function BottomNav({ active, onSelect }) {
+function BottomNav({ active, onSelect }) {
   return (
     <View style={styles.base}>
       <View style={styles.row}>
@@ -30,6 +30,8 @@ export default function BottomNav({ active, onSelect }) {
     </View>
   );
 }
+
+export default memo(BottomNav);
 
 const styles = StyleSheet.create({
   base: { backgroundColor: '#FFFFFF', borderTopColor: '#E8EDF4', borderTopWidth: 1, paddingTop: 7, paddingBottom: 4, shadowColor: '#19365B', shadowOffset: { width: 0, height: -4 }, shadowOpacity: 0.045, shadowRadius: 10, elevation: 8 },

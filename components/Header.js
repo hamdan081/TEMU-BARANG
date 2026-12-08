@@ -1,10 +1,10 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../theme';
 import { useAuth } from '../contexts/AuthContext';
 
-export default function Header() {
+function Header() {
   const { displayName, authUser } = useAuth();
   const userName = displayName || authUser?.name || 'Mahasiswa';
   return (
@@ -22,6 +22,8 @@ export default function Header() {
     </View>
   );
 }
+
+export default memo(Header);
 
 const styles = StyleSheet.create({
   root: { backgroundColor: theme.colors.surface, borderBottomWidth: 1, borderBottomColor: theme.colors.border, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 17 },

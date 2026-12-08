@@ -1,15 +1,15 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { View, Text, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../theme';
 
-export default function ActionMenu({ onLost, onFound }) {
+function ActionMenu({ onLost, onFound }) {
   const { width } = useWindowDimensions();
   const narrow = width < 350;
-  const actions = [
+  const actions = useMemo(() => [
     { icon: 'megaphone-outline', title: 'Barang Hilang', desc: 'Laporkan barang milikmu yang hilang', color: theme.colors.danger, bg: theme.colors.dangerSoft, onPress: onLost, cta: 'Buat laporan' },
     { icon: 'cube-outline', title: 'Barang Temuan', desc: 'Bantu pemilik menemukan barangnya', color: theme.colors.success, bg: theme.colors.successSoft, onPress: onFound, cta: 'Buat laporan' },
-  ];
+  ], [onLost, onFound]);
   return (
     <View style={[styles.row, { flexDirection: narrow ? 'column' : 'row' }]}>
       {actions.map(action => (
@@ -23,6 +23,8 @@ export default function ActionMenu({ onLost, onFound }) {
     </View>
   );
 }
+
+export default memo(ActionMenu);
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 12, marginBottom: 18 },
