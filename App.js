@@ -10,7 +10,7 @@
  * Week 10: GPS, peta laporan, reverse geocoding, geofencing dan optimasi baterai.
  */
 import React,{Profiler,useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import { createPerformanceTracker, formatProfilerLog } from './utils/performanceMonitor.mjs';
+import { addBoundedItem, createPerformanceTracker, formatProfilerLog } from './utils/performanceMonitor.mjs';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import useAppLifecycle from './hooks/useAppLifecycle';
 import { getDisplayNameForUser } from './utils/preferences.mjs';
@@ -208,12 +208,30 @@ function AppContent(){
  const [pushError,setPushError]=useState('');
  const pendingNotificationRef=useRef(null);
  const handledNotificationIdsRef=useRef(new Set());
+ const isMountedRef=useRef(true);
+ const testConnectionAbortRef=useRef(null);
+ const testConnectionTimerRef=useRef(null);
  const notificationHandlersRef=useRef({});
  const [lastNotificationEvent,setLastNotificationEvent]=useState(null);
  const [foregroundSync,setForegroundSync]=useState({reason:null,at:null});
  const perfTrackerRef=useRef(null);
  if(!perfTrackerRef.current)perfTrackerRef.current=createPerformanceTracker();
  const [perfSummary,setPerfSummary]=useState(()=>({totalRenders:0,slowRenders:0,avgDurationMs:0,maxDurationMs:0,lastDurationMs:0}));
+
+ useEffect(() => {
+  isMountedRef.current = true;
+  return () => {
+   isMountedRef.current = false;
+   if (testConnectionTimerRef.current) {
+    clearTimeout(testConnectionTimerRef.current);
+    testConnectionTimerRef.current = null;
+   }
+   if (testConnectionAbortRef.current) {
+    testConnectionAbortRef.current.abort();
+    testConnectionAbortRef.current = null;
+   }
+  };
+ }, []);
 
  const onProfilerRender = useCallback((id, phase, actualDuration, baseDuration) => {
   const entry = perfTrackerRef.current.recordRender({ id, phase, actualDuration, baseDuration });
@@ -494,7 +512,7 @@ function AppContent(){
   if (!response || !isDefaultNotificationAction(response)) return;
   const responseKey = getNotificationResponseKey(response);
   if (responseKey && handledNotificationIdsRef.current.has(responseKey)) return;
-  if (responseKey) handledNotificationIdsRef.current.add(responseKey);
+  if (responseKey) addBoundedItem(handledNotificationIdsRef.current, responseKey, 200);
   const data = getNotificationData(response);
   setLastNotificationEvent({ source, type: parseNotificationPayload(data)?.type || 'tidak dikenal', at: Date.now() });
   await handleNotificationData(data);
@@ -559,23 +577,28 @@ function AppContent(){
  const handleTestConnection=async()=>{
   const target=(customApiUrl||'').trim().replace(/\/$/,'');
   if(!target){setTestStatus('❌ Masukkan URL server terlebih dahulu.');return;}
+  if(testConnectionTimerRef.current){clearTimeout(testConnectionTimerRef.current);testConnectionTimerRef.current=null;}
+  if(testConnectionAbortRef.current){testConnectionAbortRef.current.abort();testConnectionAbortRef.current=null;}
   setTestingConnection(true);
   setTestStatus('⏳ Menguji koneksi...');
-  let timer;
+  const controller=new AbortController();
+  testConnectionAbortRef.current=controller;
+  testConnectionTimerRef.current=setTimeout(()=>controller.abort(),4000);
   try{
-   const controller=new AbortController();
-   timer=setTimeout(()=>controller.abort(),4000);
    const res=await fetch(`${target}/barang`,{signal:controller.signal});
+   if(!isMountedRef.current)return;
    if(res.status===401||res.status===200||res.ok){
     setTestStatus('✅ Berhasil terhubung ke server TemuBarang!');
    }else{
     setTestStatus(`⚠️ Server merespons (HTTP ${res.status})`);
    }
   }catch(err){
+   if(!isMountedRef.current)return;
    setTestStatus('❌ Gagal terhubung. Pastikan laptop & HP di Wi-Fi yang sama dan server aktif.');
   }finally{
-   if(timer)clearTimeout(timer);
-   setTestingConnection(false);
+   if(testConnectionTimerRef.current){clearTimeout(testConnectionTimerRef.current);testConnectionTimerRef.current=null;}
+   if(testConnectionAbortRef.current===controller)testConnectionAbortRef.current=null;
+   if(isMountedRef.current)setTestingConnection(false);
   }
  };
  const doRegister=async()=>{

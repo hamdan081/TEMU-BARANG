@@ -55,8 +55,9 @@
     "test:week10": "node --test tests/week10.location.test.mjs tests/week10.location-intelligence.test.mjs",
     "test:week11": "node --test tests/week11.notifications.test.mjs",
     "test:matching": "node --test tests/barangMatching.test.mjs",
-    "test:all": "npm run test:matching && npm run test:week7 && npm run test:week9 && npm run test:week10 && npm run test:week11 && npm run test:week12 && npm run test:api",
-    "test:week12": "node --test tests/week12.state.test.mjs"
+    "test:all": "npm run test:matching && npm run test:week7 && npm run test:week9 && npm run test:week10 && npm run test:week11 && npm run test:week12 && npm run test:week13 && npm run test:api",
+    "test:week12": "node --test tests/week12.state.test.mjs",
+    "test:week13": "node --test tests/week13.performance.test.mjs"
   },
   "private": true
 }
