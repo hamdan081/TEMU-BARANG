@@ -31,9 +31,9 @@ test('Week 4 REST API + Week 5 token authentication, protected route, logout',as
   assert.equal(item.status,201);
   assert.equal(item.body.data.verificationSecret,undefined);
   const id=item.body.data.id;
-  assert.equal((await call(`/barang/${id}/status`,'PATCH',{status:'Dikembalikan'},token)).status,400);
+  assert.equal((await call(`/barang/${id}/status`,'PATCH',{status:'Dikembalikan'},token)).status,403);
   assert.equal((await call(`/barang/${id}/verify`,'POST',{jawaban:'salah'},token)).status,410, 'endpoint verifikasi lama dinonaktifkan agar rahasia pemilik laporan temuan tidak dapat diverifikasi sendiri');
-  assert.equal((await call(`/barang/${id}/status`,'PATCH',{status:'Dikembalikan'},token)).status,400, 'laporan temuan harus dipasangkan dengan laporan kehilangan sebelum pengembalian');
+  assert.equal((await call(`/barang/${id}/status`,'PATCH',{status:'Dikembalikan'},token)).status,403, 'hanya pemilik barang yang dapat mengonfirmasi pengembalian');
   assert.equal((await call('/auth/logout','POST',{},token)).status,200);
   assert.equal((await call('/barang','GET',undefined,token)).status,401);
   const register=await call('/auth/register','POST',{name:'Pengguna Uji',email:'test@kampus.ac.id',password:'PasswordUji123'});
@@ -218,7 +218,7 @@ test('Week 5 Task 02 - Protected API Request (Authorization Bearer Token, 401, 4
       body: { status: 'Dikembalikan' },
     });
     assert.equal(forbiddenRes.status, 403, 'User yang bukan pemilik harus mendapatkan HTTP 403 Forbidden');
-    assert.match(forbiddenRes.body.message, /pemilik laporan kehilangan|hanya pembuat laporan/i);
+    assert.match(forbiddenRes.body.message, /pemilik laporan kehilangan|hanya pembuat laporan|hanya pemilik barang/i);
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -618,7 +618,7 @@ test('Week 6 Task 01 - Handle API Error (2xx Success, 4xx Client Error, 5xx Serv
         assert.equal(err.isForbidden, true);
         assert.equal(err.isClientError, true);
         assert.equal(err.isRetryable, false);
-        assert.match(err.message, /pemilik laporan kehilangan|hanya pembuat laporan|akses ditolak/i);
+        assert.match(err.message, /pemilik laporan kehilangan|hanya pembuat laporan|hanya pemilik barang|akses ditolak/i);
         return true;
       },
       'HTTP 403: Harus melempar ApiError status 403 Forbidden'
