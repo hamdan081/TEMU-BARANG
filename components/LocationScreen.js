@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import MapView, { Callout, Circle, Marker } from 'react-native-maps';
+import MapView, { Callout, Circle, Marker } from './MapAdapter';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -39,24 +39,64 @@ import {
   serializeGeofenceSettings,
 } from '../utils/locationMath';
 import { theme } from '../theme';
+import PressableScale from './ui/PressableScale';
+import Collapsible from './ui/Collapsible';
 
-const DEFAULT_CAMPUS_CENTER = {
-  latitude: DEFAULT_CAMPUS_GEOFENCE.latitude,
-  longitude: DEFAULT_CAMPUS_GEOFENCE.longitude,
+const UMM_CENTER = {
+  latitude: -7.9216,
+  longitude: 112.5966,
 };
+const DEFAULT_CAMPUS_CENTER = UMM_CENTER;
+
+const UMM_PRESETS = [
+  {
+    id: 'umm-kampus3',
+    name: 'UMM Kampus III (Tlogomas)',
+    description: 'Jl. Raya Tlogomas No. 246, Malang',
+    latitude: -7.9216,
+    longitude: 112.5966,
+    radius: 300,
+  },
+  {
+    id: 'umm-gkb',
+    name: 'GKB 1–4 UMM',
+    description: 'Gedung Kuliah Bersama UMM Kampus III',
+    latitude: -7.9211,
+    longitude: 112.5955,
+    radius: 150,
+  },
+  {
+    id: 'umm-perpus',
+    name: 'Perpustakaan Pusat UMM',
+    description: 'Area Perpustakaan & Masjid AR Fachruddin',
+    latitude: -7.9222,
+    longitude: 112.5969,
+    radius: 150,
+  },
+  {
+    id: 'umm-dome',
+    name: 'UMM Dome & Helipad',
+    description: 'Area Parkir & UMM Dome Kampus III',
+    latitude: -7.9207,
+    longitude: 112.5983,
+    radius: 300,
+  },
+];
+
+const ALL_CAMPUS_PRESETS = [...UMM_PRESETS, ...CAMPUS_PRESETS];
 
 const FALLBACK_REGION = {
-  // Titik awal peta default kampus (-7.9467, 112.6156); bukan lokasi GPS hardcoded pengguna.
-  latitude: DEFAULT_CAMPUS_GEOFENCE.latitude,
-  longitude: DEFAULT_CAMPUS_GEOFENCE.longitude,
-  latitudeDelta: 0.025,
-  longitudeDelta: 0.025,
+  // Titik awal peta diarahkan ke UMM Kampus III (-7.9216, 112.5966).
+  latitude: UMM_CENTER.latitude,
+  longitude: UMM_CENTER.longitude,
+  latitudeDelta: 0.015,
+  longitudeDelta: 0.015,
 };
 const RADIUS_OPTIONS = GEOFENCE_RADIUS_OPTIONS;
 
 function ActionButton({ title, onPress, disabled = false, secondary = false, icon = null }) {
   return (
-    <Pressable
+    <PressableScale
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       onPress={onPress}
@@ -64,10 +104,10 @@ function ActionButton({ title, onPress, disabled = false, secondary = false, ico
       style={[styles.button, secondary && styles.secondaryButton, disabled && styles.disabledButton]}
     >
       <View style={styles.buttonInner}>
-        {icon && <Ionicons name={icon} size={15} color={secondary ? theme.colors.primary : '#FFFFFF'} style={styles.buttonIcon} />}
+        {icon && <Ionicons name={icon} size={16} color={secondary ? theme.colors.primary : '#FFFFFF'} style={styles.buttonIcon} />}
         <Text style={[styles.buttonText, secondary && styles.secondaryButtonText]}>{title}</Text>
       </View>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -300,7 +340,6 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       setRgCacheStats(getReverseGeocodeCacheStats());
       setCurrentLocation(result);
       moveCameraTo(result, { zoom: 16, delta: 0.012 });
-      if (result.geocodingWarning) setLocationError(result.geocodingWarning);
       return result;
     } catch (error) {
       if (isMountedRef.current) {
@@ -808,42 +847,34 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <Text style={styles.heading}>Lokasi & Intelligence</Text>
-      <Text style={styles.description}>
-        Pelacakan lokasi GPS, pemetaan interaktif, Reverse Geocoding, Geofencing area kampus, dan Location Battery Optimization.
-      </Text>
-
       {/* ============================================================== */}
-      {/* TASK 2: MAP VIEW, CAMERA POSITION, MARKER & LOCATION INFO     */}
+      {/* KARTU UTAMA: PETA INTERAKTIF (TANPA JUDUL GANDA)               */}
       {/* ============================================================== */}
-      <InfoCard title="Task 2 — Peta & Lokasi Laporan" badge={`${mappedItems.length} Titik Terdata`}>
-        <Text style={styles.bodyText}>
-          Peta interaktif menggunakan Maps SDK untuk memvisualisasikan posisi pengguna (marker biru), barang hilang (marker merah), dan barang ditemukan (marker hijau).
-        </Text>
-
-        {/* Filter Chip Row */}
-        <View style={styles.filterChipRow}>
-          {[
-            { key: 'all', label: `Semua (${mappedItems.length})` },
-            { key: 'Hilang', label: `Hilang (${lostCount})`, color: '#DC2626' },
-            { key: 'Ditemukan', label: `Temuan (${foundCount})`, color: '#16A34A' },
-          ].map(f => {
-            const active = filterType === f.key;
-            return (
-              <Pressable
-                key={f.key}
-                onPress={() => setFilterType(f.key)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                style={[styles.filterChip, active && styles.filterChipActive]}
-              >
-                {f.color ? <View style={[styles.filterDot, { backgroundColor: f.color }]} /> : null}
-                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                  {f.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+      <View style={styles.card}>
+        <View style={styles.mapTopRow}>
+          <View style={[styles.filterChipRow, { marginBottom: 0, flex: 1 }]}>
+            {[
+              { key: 'all', label: `Semua (${mappedItems.length})` },
+              { key: 'Hilang', label: `Hilang (${lostCount})`, color: '#DC2626' },
+              { key: 'Ditemukan', label: `Temuan (${foundCount})`, color: '#16A34A' },
+            ].map(f => {
+              const active = filterType === f.key;
+              return (
+                <Pressable
+                  key={f.key}
+                  onPress={() => setFilterType(f.key)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                >
+                  {f.color ? <View style={[styles.filterDot, { backgroundColor: f.color }]} /> : null}
+                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                    {f.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
 
         {/* Container Peta dengan HUD dan Kontrol Kamera */}
@@ -882,8 +913,8 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                 )}
                 <Marker
                   coordinate={{ latitude: Number(currentLocation.latitude), longitude: Number(currentLocation.longitude) }}
-                  title="Lokasi Pengguna (Saya)"
-                  description={currentLocation.address || `Lat: ${formatCoordinate(currentLocation.latitude)}, Lng: ${formatCoordinate(currentLocation.longitude)}`}
+                  title="Lokasi Saya"
+                  description={currentLocation.address || 'Posisi perangkat saat ini'}
                   pinColor={getMarkerPinColor('user')}
                   onPress={() => handleSelectMarker({
                     type: 'user',
@@ -901,9 +932,8 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                     address: currentLocation.address,
                   })}>
                     <View style={styles.calloutBox}>
-                      <Text style={styles.calloutTitle}>🔵 Lokasi Pengguna (Saya)</Text>
-                      <Text style={styles.calloutDesc}>{currentLocation.address || 'Posisi perangkat GPS saat ini'}</Text>
-                      <Text style={styles.calloutCoords}>{formatCoordinate(currentLocation.latitude)}, {formatCoordinate(currentLocation.longitude)}</Text>
+                      <Text style={styles.calloutTitle}>Lokasi Saya</Text>
+                      <Text style={styles.calloutDesc}>{currentLocation.address || 'Posisi perangkat saat ini'}</Text>
                     </View>
                   </Callout>
                 </Marker>
@@ -919,7 +949,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                   key={`barang-${item.id}`}
                   coordinate={{ latitude: Number(item.latitude), longitude: Number(item.longitude) }}
                   title={item.nama}
-                  description={`${isLost ? '🔴 Barang Hilang' : '🟢 Barang Ditemukan'} • ${item.lokasi || ''}`}
+                  description={`${isLost ? 'Barang Hilang' : 'Barang Ditemukan'} • ${item.lokasi || ''}`}
                   pinColor={pinColor}
                   onPress={() => handleSelectMarker(item)}
                 >
@@ -928,9 +958,8 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                     onSelectItem?.(item);
                   }}>
                     <View style={styles.calloutBox}>
-                      <Text style={styles.calloutTitle}>{isLost ? '🔴' : '🟢'} {item.nama}</Text>
+                      <Text style={styles.calloutTitle}>{item.nama}</Text>
                       <Text style={styles.calloutDesc}>{item.lokasi || 'Lokasi kejadian'}</Text>
-                      <Text style={styles.calloutCoords}>{formatCoordinate(item.latitude)}, {formatCoordinate(item.longitude)}</Text>
                       <Text style={styles.calloutActionText}>Ketuk untuk buka detail →</Text>
                     </View>
                   </Callout>
@@ -938,7 +967,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
               );
             })}
 
-            {/* Marker & Radius Geofence (Task 3) */}
+            {/* Marker & Radius Area Pantau (Task 3) */}
             {hasValidCoordinates(geofenceCenter) ? (
               <>
                 <Circle
@@ -950,8 +979,8 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                 />
                 <Marker
                   coordinate={geofenceCenter}
-                  title={`Pusat: ${geofenceName}`}
-                  description={`Radius ${geofenceRadius}m • ${geofenceCenterAddress || 'Menunggu alamat...'}`}
+                  title={`Area pantau: ${geofenceName}`}
+                  description={`Radius ${geofenceRadius}m${geofenceCenterAddress ? ` • ${geofenceCenterAddress}` : ''}`}
                   pinColor={getMarkerPinColor('geofence')}
                   onPress={() => handleSelectMarker({
                     type: 'geofence',
@@ -974,16 +1003,15 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
             </View>
           )}
 
-          {/* HUD: Posisi Kamera & Koordinat Live */}
-          <View style={styles.mapHud}>
-            <View style={styles.hudBadge}>
-              <Ionicons name="compass-outline" size={13} color="#FFFFFF" style={{ marginRight: 4 }} />
-              <Text style={styles.hudText} numberOfLines={1}>
-                {formatCoordinate(cameraCenter.latitude)}, {formatCoordinate(cameraCenter.longitude)}
-                {is3D ? ' • 3D 45°' : ''}
-              </Text>
+          {/* Indikator ringkas sudut pandang 3D (tanpa koordinat mentah di atas peta) */}
+          {is3D && (
+            <View style={styles.mapHud}>
+              <View style={styles.hudBadge}>
+                <Ionicons name="cube-outline" size={13} color="#FFFFFF" style={{ marginRight: 4 }} />
+                <Text style={styles.hudText}>Mode 3D</Text>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* Kontrol Kamera Melayang */}
           <View style={styles.mapControlsOverlay}>
@@ -1063,11 +1091,11 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           </View>
           <View style={styles.legendItem}>
             <View style={[styles.legendDot, { backgroundColor: '#7C3AED' }]} />
-            <Text style={styles.legendText}>Geofence ({geofenceRadius}m)</Text>
+            <Text style={styles.legendText}>Area pantau ({geofenceRadius}m)</Text>
           </View>
         </View>
 
-        {/* KARTU INFORMASI MARKER TERPILIH */}
+        {/* KARTU INFORMASI MARKER TERPILIH (TANPA KOORDINAT MENTAH) */}
         {selectedMarker ? (
           <View style={styles.selectedMarkerCard}>
             <View style={styles.selectedMarkerHeader}>
@@ -1101,7 +1129,9 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                     },
                   ]}
                 >
-                  {selectedInfo?.typeLabel || 'Titik Laporan'}
+                  {selectedMarker.type === 'geofence'
+                    ? 'Area Pantau'
+                    : selectedInfo?.typeLabel || 'Titik Laporan'}
                 </Text>
               </View>
               <Pressable
@@ -1121,21 +1151,12 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
               <Text style={styles.selectedMarkerCategory}>Kategori: {selectedMarker.kategori}</Text>
             ) : null}
 
-            <View style={styles.selectedCoordsBox}>
-              <View style={styles.coordCol}>
-                <Text style={styles.coordLabel}>Latitude</Text>
-                <Text style={styles.coordVal}>{selectedInfo?.latitude}</Text>
-              </View>
-              <View style={styles.coordDivider} />
-              <View style={styles.coordCol}>
-                <Text style={styles.coordLabel}>Longitude</Text>
-                <Text style={styles.coordVal}>{selectedInfo?.longitude}</Text>
-              </View>
+            <View style={styles.markerAddressRow}>
+              <Ionicons name="location-outline" size={15} color={theme.colors.primaryDark} />
+              <Text style={styles.selectedMarkerAddress}>
+                {selectedInfo?.address || selectedMarker.lokasi || 'Lokasi ditandai pada peta kampus'}
+              </Text>
             </View>
-
-            <Text style={styles.selectedMarkerAddress}>
-              📍 {selectedInfo?.address || 'Lokasi koordinat pada peta.'}
-            </Text>
 
             {selectedInfo?.accuracy ? (
               <Text style={styles.selectedMarkerAccuracy}>
@@ -1150,7 +1171,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                 accessibilityRole="button"
               >
                 <Ionicons name="locate" size={15} color={theme.colors.primary} style={{ marginRight: 5 }} />
-                <Text style={styles.markerActionSecondaryText}>Pusatkan Kamera</Text>
+                <Text style={styles.markerActionSecondaryText}>Pusatkan Peta</Text>
               </Pressable>
               {selectedMarker.type !== 'user' && selectedMarker.type !== 'geofence' && (
                 <Pressable
@@ -1158,52 +1179,45 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                   style={styles.markerActionPrimary}
                   accessibilityRole="button"
                 >
-                  <Text style={styles.markerActionPrimaryText}>Buka Detail Laporan →</Text>
+                  <Text style={styles.markerActionPrimaryText}>Buka Detail →</Text>
                 </Pressable>
               )}
             </View>
           </View>
+        ) : filteredItems.length === 0 ? (
+          <View style={styles.emptySelectionBox}>
+            <Ionicons name="map-outline" size={20} color={theme.colors.primary} style={{ marginRight: 9 }} />
+            <Text style={styles.emptySelectionText}>
+              Belum ada laporan dengan titik GPS. Kamu bisa tambahkan titik lokasi saat membuat laporan.
+            </Text>
+          </View>
         ) : (
           <View style={styles.emptySelectionBox}>
-            <Ionicons name="information-circle-outline" size={18} color="#7C8BA0" style={{ marginRight: 6 }} />
+            <Ionicons name="information-circle-outline" size={18} color={theme.colors.textMuted} style={{ marginRight: 7 }} />
             <Text style={styles.emptySelectionText}>
-              Ketuk salah satu marker pada peta untuk melihat koordinat presisi dan informasi detail laporan.
+              Ketuk salah satu pin di peta untuk melihat ringkasan dan membuka detail laporan.
             </Text>
           </View>
         )}
-      </InfoCard>
+      </View>
 
       {/* ============================================================== */}
-      {/* TASK 1: GPS LOCATION SENSOR & COORDINATE DISPLAY               */}
+      {/* BAR RINGKAS: LOKASI SAYA                                       */}
       {/* ============================================================== */}
-      <InfoCard title="Task 1 — GPS Location Perangkat">
-        <Text style={styles.bodyText}>
-          Ambil koordinat perangkat aktual menggunakan Location API (expo-location) dengan akurasi Balanced.
-        </Text>
-        {currentLocation ? (
-          <View style={styles.coordinateBox}>
-            <View style={styles.coordinateGrid}>
-              <View style={styles.coordCol}>
-                <Text style={styles.coordinateLabel}>Latitude</Text>
-                <Text style={styles.coordinateValue}>{formatCoordinate(currentLocation.latitude)}</Text>
-              </View>
-              <View style={styles.coordDivider} />
-              <View style={styles.coordCol}>
-                <Text style={styles.coordinateLabel}>Longitude</Text>
-                <Text style={styles.coordinateValue}>{formatCoordinate(currentLocation.longitude)}</Text>
-              </View>
-            </View>
-            <Text style={styles.coordinateLabel}>Akurasi GPS</Text>
-            <Text style={styles.coordinateValue}>
-              {formatAccuracy(currentLocation.accuracy)}
-            </Text>
-            <Text style={styles.addressText}>
-              {currentLocation.address || 'Alamat hasil reverse geocoding belum tersedia. Koordinat GPS tetap akurat dan tersimpan.'}
+      <View style={styles.quickGpsCard}>
+        <View style={styles.quickGpsHeader}>
+          <View style={styles.quickGpsIconWrap}>
+            <Ionicons name="navigate" size={18} color={theme.colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.quickGpsTitle}>Lokasi Saya</Text>
+            <Text style={styles.quickGpsSub} numberOfLines={2}>
+              {currentLocation
+                ? `${currentLocation.address || 'Posisi GPS berhasil ditemukan'} (${formatAccuracy(currentLocation.accuracy)})`
+                : 'Cek posisimu di sekitar kampus pada peta'}
             </Text>
           </View>
-        ) : (
-          <Text style={styles.muted}>Lokasi perangkat belum diambil. Tekan tombol di bawah untuk membaca GPS aktual.</Text>
-        )}
+        </View>
 
         {locationError ? (
           <View style={styles.errorBox}>
@@ -1212,208 +1226,59 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           </View>
         ) : null}
 
-        <View style={styles.gpsActionRow}>
-          <ActionButton
-            title={locationLoading ? 'Mengambil GPS...' : '📍 Ambil Lokasi Saya'}
+        <View style={styles.quickGpsActions}>
+          <PressableScale
             onPress={captureCurrentLocation}
             disabled={locationLoading}
-            icon="navigate-outline"
-          />
+            accessibilityRole="button"
+            style={[styles.quickGpsPrimaryBtn, locationLoading && styles.disabledButton]}
+          >
+            {locationLoading ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Ionicons name="navigate-outline" size={16} color="#FFFFFF" />
+            )}
+            <Text style={styles.quickGpsPrimaryText}>
+              {locationLoading
+                ? 'Mencari posisi...'
+                : currentLocation
+                ? 'Perbarui Lokasi'
+                : 'Ambil Lokasi Saya'}
+            </Text>
+          </PressableScale>
+
           {hasValidCoordinates(currentLocation) && (
-            <ActionButton
-              title="Pusatkan Peta ke Saya"
+            <PressableScale
               onPress={centerToGPS}
-              secondary
-              icon="locate-outline"
-            />
-          )}
-        </View>
-        {locationLoading ? <ActivityIndicator color="#1565C0" style={styles.spinner} /> : null}
-      </InfoCard>
-
-      {/* ============================================================== */}
-      {/* TASK 3: REVERSE GEOCODING (CACHING + ON-DEMAND)                */}
-      {/* ============================================================== */}
-      <InfoCard title="Task 3 — Reverse Geocoding" badge="Cached • On-Demand">
-        <Text style={styles.bodyText}>
-          Ubah koordinat Latitude dan Longitude menjadi alamat lengkap (jalan, distrik, kota) menggunakan Location.reverseGeocodeAsync. Pemanggilan bersifat on-demand dengan cache koordinat agar hemat kuota dan baterai.
-        </Text>
-
-        <Text style={styles.label}>Pilih Sumber Koordinat:</Text>
-        <View style={styles.presetChipRow}>
-          <Pressable
-            onPress={() => {
-              const lat = String(DEFAULT_CAMPUS_GEOFENCE.latitude);
-              const lng = String(DEFAULT_CAMPUS_GEOFENCE.longitude);
-              setRgLat(lat);
-              setRgLng(lng);
-              executeReverseGeocode(lat, lng);
-            }}
-            style={styles.presetChip}
-          >
-            <Ionicons name="school-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
-            <Text style={styles.presetChipText}>Kampus Default (-7.9467, 112.6156)</Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              setRgLat('-7.9666');
-              setRgLng('112.6326');
-              executeReverseGeocode('-7.9666', '112.6326');
-            }}
-            style={styles.presetChip}
-          >
-            <Ionicons name="business-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
-            <Text style={styles.presetChipText}>Pusat Kota (-7.9666, 112.6326)</Text>
-          </Pressable>
-
-          {hasValidCoordinates(currentLocation) && (
-            <Pressable
-              onPress={() => {
-                const lat = String(currentLocation.latitude);
-                const lng = String(currentLocation.longitude);
-                setRgLat(lat);
-                setRgLng(lng);
-                executeReverseGeocode(lat, lng);
-              }}
-              style={styles.presetChip}
+              accessibilityRole="button"
+              style={styles.quickGpsSecondaryBtn}
             >
-              <Ionicons name="navigate-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
-              <Text style={styles.presetChipText}>GPS Pengguna</Text>
-            </Pressable>
-          )}
-
-          {hasValidCoordinates(selectedMarker) && (
-            <Pressable
-              onPress={() => {
-                const lat = String(selectedMarker.latitude);
-                const lng = String(selectedMarker.longitude);
-                setRgLat(lat);
-                setRgLng(lng);
-                executeReverseGeocode(lat, lng);
-              }}
-              style={styles.presetChip}
-            >
-              <Ionicons name="pin-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
-              <Text style={styles.presetChipText}>Titik Terpilih Peta</Text>
-            </Pressable>
+              <Ionicons name="locate-outline" size={16} color={theme.colors.primary} />
+              <Text style={styles.quickGpsSecondaryText}>Pusatkan</Text>
+            </PressableScale>
           )}
         </View>
-
-        {/* Input Koordinat Manual */}
-        <View style={styles.rgInputRow}>
-          <View style={styles.rgInputCol}>
-            <Text style={styles.inputMiniLabel}>Latitude</Text>
-            <TextInput
-              value={rgLat}
-              onChangeText={setRgLat}
-              placeholder="-7.9467"
-              keyboardType="numeric"
-              style={styles.rgTextInput}
-            />
-          </View>
-          <View style={styles.rgInputCol}>
-            <Text style={styles.inputMiniLabel}>Longitude</Text>
-            <TextInput
-              value={rgLng}
-              onChangeText={setRgLng}
-              placeholder="112.6156"
-              keyboardType="numeric"
-              style={styles.rgTextInput}
-            />
-          </View>
-        </View>
-
-        <ActionButton
-          title={rgLoading ? 'Menerjemahkan Alamat...' : '🔍 Terjemahkan Alamat (Reverse Geocode)'}
-          onPress={() => executeReverseGeocode()}
-          disabled={rgLoading}
-          icon="search-outline"
-        />
-
-        <Text style={styles.hint}>
-          Status Cache Geocoding: {rgCacheStats.size} titik tersimpan • {rgCacheStats.hits} cache hit (hemat kuota API).
-        </Text>
-
-        {rgLoading && (
-          <View style={styles.loadingBox}>
-            <ActivityIndicator size="small" color={theme.colors.primary} />
-            <Text style={styles.loadingBoxText}>Menghubungi layanan geocoding perangkat...</Text>
-          </View>
-        )}
-
-        {rgError ? (
-          <View style={styles.errorBox}>
-            <Ionicons name="alert-circle-outline" size={16} color={theme.colors.danger} style={{ marginRight: 6 }} />
-            <Text style={styles.errorText}>{rgError}</Text>
-          </View>
-        ) : null}
-
-        {rgResult && (
-          <View style={styles.rgResultCard}>
-            <View style={styles.rgResultHeader}>
-              <Ionicons name="checkmark-circle" size={18} color={theme.colors.success} style={{ marginRight: 6 }} />
-              <Text style={styles.rgResultTitle}>Alamat Berhasil Ditemukan</Text>
-              <View style={[styles.rgCacheBadge, rgResult.fromCache ? styles.rgCacheHit : styles.rgCacheLive]}>
-                <Text style={[styles.rgCacheBadgeText, rgResult.fromCache ? styles.rgCacheHitText : styles.rgCacheLiveText]}>
-                  {rgResult.fromCache ? 'Dari Cache' : 'Live Geocoder'}
-                </Text>
-              </View>
-            </View>
-            <Text style={styles.rgResultAddress}>{rgResult.address}</Text>
-
-            {rgResult.place && (
-              <View style={styles.rgDetailsBox}>
-                {rgResult.place.street ? (
-                  <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Jalan:</Text> {rgResult.place.street} {rgResult.place.streetNumber || ''}</Text>
-                ) : null}
-                {rgResult.place.district ? (
-                  <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Distrik/Kelurahan:</Text> {rgResult.place.district}</Text>
-                ) : null}
-                {rgResult.place.city ? (
-                  <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Kota/Kabupaten:</Text> {rgResult.place.city}</Text>
-                ) : null}
-                {rgResult.place.region ? (
-                  <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Provinsi:</Text> {rgResult.place.region}</Text>
-                ) : null}
-                {rgResult.place.postalCode ? (
-                  <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Kode Pos:</Text> {rgResult.place.postalCode}</Text>
-                ) : null}
-                {rgResult.place.country ? (
-                  <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Negara:</Text> {rgResult.place.country}</Text>
-                ) : null}
-              </View>
-            )}
-
-            <ActionButton
-              title="📍 Jadikan Pusat Area Geofence"
-              onPress={applyRgAsGeofenceCenter}
-              secondary
-              icon="radio-outline"
-            />
-            {rgResult.fromCache && (
-              <ActionButton
-                title="↻ Perbarui Alamat Langsung (Bypass Cache)"
-                onPress={() => executeReverseGeocode(rgResult.latitude, rgResult.longitude, { forceRefresh: true })}
-                secondary
-                icon="refresh-outline"
-              />
-            )}
-          </View>
-        )}
-      </InfoCard>
+      </View>
 
       {/* ============================================================== */}
-      {/* TASK 3: GEOFENCING (AREA PANTAUAN KAMPUS)                      */}
+      {/* ACCORDION 1 (TERTUTUP DEFAULT): PANTAU AREA KAMPUS             */}
       {/* ============================================================== */}
-      <InfoCard title="Task 3 — Geofencing Area Kampus" badge={tracking ? 'Memantau' : 'Standby'}>
+      <Collapsible
+        title="Pantau Area Kampus"
+        subtitle={
+          tracking
+            ? `Aktif memantau ${geofenceName} (${geofenceRadius} m)`
+            : `Zona ${geofenceName} (${geofenceRadius} m) · ketuk untuk atur`
+        }
+        icon="radio-outline"
+      >
         <Text style={styles.bodyText}>
-          Pantau perimeter area kampus (default: -7.9467, 112.6156) dengan pilihan radius 150m, 300m, atau 500m. Sistem menghitung jarak via Haversine Formula dan mendeteksi Enter/Exit dengan ambang Hysteresis 8–20m.
+          Dapatkan pemberitahuan saat kamu masuk atau keluar zona kampus terpilih (radius 150 m, 300 m, atau 500 m).
         </Text>
 
-        <Text style={styles.label}>Pilih Zona Pantauan Kampus (Preset):</Text>
+        <Text style={styles.label}>Zona kampus:</Text>
         <View style={styles.campusPresetRow}>
-          {CAMPUS_PRESETS.map(preset => {
+          {ALL_CAMPUS_PRESETS.map(preset => {
             const active = geofenceName === preset.name;
             return (
               <Pressable
@@ -1433,14 +1298,14 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         </View>
 
         <ActionButton
-          title="Gunakan Lokasi GPS Saya sebagai Pusat"
+          title="Jadikan lokasi saya pusat area"
           onPress={setCenterToCurrentLocation}
           secondary
           disabled={!hasValidCoordinates(currentLocation)}
           icon="navigate-outline"
         />
 
-        <Text style={styles.label}>Pilih Radius Pantauan (150m / 300m / 500m):</Text>
+        <Text style={styles.label}>Radius pantauan:</Text>
         <View style={styles.radiusRow}>
           {RADIUS_OPTIONS.map(option => (
             <Pressable
@@ -1455,7 +1320,6 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
           ))}
         </View>
 
-        {/* Informasi Area & Status Geofencing */}
         {geofenceCenter ? (
           <View style={styles.geofenceInfo}>
             <View style={styles.geofenceInfoHeader}>
@@ -1484,26 +1348,23 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
                     ? '● DI DALAM AREA'
                     : insideGeofence === false
                     ? '○ DI LUAR AREA'
-                    : 'STANDBY / BELUM DIPANTAU'}
+                    : 'SIAGA'}
                 </Text>
               </View>
             </View>
 
             <Text style={styles.bodyText}>
-              Koordinat Pusat: {formatCoordinate(geofenceCenter.latitude)}, {formatCoordinate(geofenceCenter.longitude)}
+              Alamat pusat: {geofenceCenterAddressLoading ? 'Memuat alamat...' : geofenceCenterAddress || 'Ketuk tombol di bawah untuk memuat alamat'}
             </Text>
             <Text style={styles.bodyText}>
-              Alamat Pusat: {geofenceCenterAddressLoading ? 'Memuat alamat...' : geofenceCenterAddress || 'Ketuk tombol di bawah untuk memuat alamat on-demand'}
-            </Text>
-            <Text style={styles.bodyText}>
-              Radius Pantauan: {geofenceRadius} meter • Hysteresis: ±{getDefaultHysteresisMeters(geofenceRadius)} meter (8–20m)
+              Radius: {geofenceRadius} m · Toleransi batas: ±{getDefaultHysteresisMeters(geofenceRadius)} m
             </Text>
             {currentDistance !== null ? (
               <Text style={styles.distanceText}>
-                Jarak Perangkat ke Pusat: <Text style={styles.rgBold}>{Math.round(currentDistance)} meter</Text>
+                Jarak ke pusat: <Text style={styles.rgBold}>{Math.round(currentDistance)} meter</Text>
               </Text>
             ) : (
-              <Text style={styles.distanceText}>Posisi perangkat belum tersedia untuk mengukur jarak.</Text>
+              <Text style={styles.distanceText}>Ambil Lokasi Saya untuk menghitung jarak ke pusat area.</Text>
             )}
             <Pressable
               onPress={() => resolveGeofenceCenterAddress(geofenceCenter)}
@@ -1511,9 +1372,9 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
               style={styles.centerAddressBtn}
               accessibilityRole="button"
             >
-              <Ionicons name="location-outline" size={13} color={theme.colors.violet} style={{ marginRight: 4 }} />
+              <Ionicons name="location-outline" size={14} color={theme.colors.violet} style={{ marginRight: 5 }} />
               <Text style={styles.centerAddressBtnText}>
-                {geofenceCenterAddressLoading ? 'Memuat Alamat...' : 'Muat / Segarkan Alamat Pusat (On-Demand)'}
+                {geofenceCenterAddressLoading ? 'Memuat alamat...' : 'Muat alamat pusat'}
               </Text>
             </Pressable>
           </View>
@@ -1522,108 +1383,307 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
         )}
 
         {geofenceMessage ? <Text style={styles.successText}>{geofenceMessage}</Text> : null}
-        {lastEvent ? <Text style={styles.eventText}>Peristiwa Terakhir: {lastEvent}</Text> : null}
+        {lastEvent ? <Text style={styles.eventText}>Peristiwa terakhir: {lastEvent}</Text> : null}
 
-        {/* Riwayat Event Log */}
         {eventHistory.length > 0 && (
           <View style={styles.historyBox}>
-            <Text style={styles.historyTitle}>Log Peristiwa Geofencing:</Text>
+            <Text style={styles.historyTitle}>Riwayat pantauan area:</Text>
             {eventHistory.map((h, idx) => (
               <Text key={`log-${idx}`} style={styles.historyItem}>• {h}</Text>
             ))}
           </View>
         )}
 
-        {/* Tombol Pemantauan GPS Foreground */}
         <ActionButton
-          title={tracking ? 'Hentikan Pemantauan Area' : '▶ Mulai Pemantauan Area (Foreground GPS)'}
+          title={tracking ? 'Hentikan pemantauan' : 'Mulai pantau area'}
           onPress={() => (tracking ? stopTracking() : startTracking())}
           disabled={locationLoading}
           secondary={tracking}
           icon={tracking ? 'stop-circle-outline' : 'play-circle-outline'}
         />
 
-        {/* Uji Simulasi untuk Evaluasi & Demo Praktikum */}
-        <View style={styles.simulationCard}>
-          <Text style={styles.simulationHeader}>🧪 Uji Simulasi Event (Masuk / Keluar Area)</Text>
-          <Text style={styles.simulationNote}>
-            Gunakan tombol simulasi ini untuk menguji deteksi Enter Event dan Exit Event secara instan berdasarkan kalkulasi Haversine tanpa harus berpindah ratusan meter secara fisik.
+        <Text style={styles.hint}>
+          Pemantauan aktif selama layar Peta dibuka. Pusat dan radius area tersimpan otomatis di perangkat.
+        </Text>
+      </Collapsible>
+
+      {/* ============================================================== */}
+      {/* ACCORDION 2: INFO TEKNIS (KOORDINAT MENTAH, GEOCODE, SIMULASI) */}
+      {/* ============================================================== */}
+      <Collapsible
+        title="Info Teknis (Demo Praktikum)"
+        subtitle="Koordinat GPS mentah, Alamat dari Koordinat, simulasi, & hemat baterai"
+        icon="flask-outline"
+      >
+        <InfoCard title="Koordinat GPS Mentah (Task 1 & 2)" badge="Telemetry">
+          <View style={styles.coordinateBox}>
+            <Text style={styles.coordinateLabel}>Tengah Kamera Peta</Text>
+            <Text style={styles.coordinateValue}>
+              {formatCoordinate(cameraCenter.latitude)}, {formatCoordinate(cameraCenter.longitude)} (Zoom ~{currentZoom})
+            </Text>
+            <Text style={styles.coordinateLabel}>Lokasi GPS Perangkat</Text>
+            <Text style={styles.coordinateValue}>
+              {currentLocation
+                ? `${formatCoordinate(currentLocation.latitude)}, ${formatCoordinate(currentLocation.longitude)} · ${formatAccuracy(currentLocation.accuracy)}`
+                : 'Belum diambil'}
+            </Text>
+            {geofenceCenter && (
+              <>
+                <Text style={styles.coordinateLabel}>Pusat Area Pantau ({geofenceName})</Text>
+                <Text style={styles.coordinateValue}>
+                  {formatCoordinate(geofenceCenter.latitude)}, {formatCoordinate(geofenceCenter.longitude)}
+                </Text>
+              </>
+            )}
+            {selectedInfo && (
+              <>
+                <Text style={styles.coordinateLabel}>Pin Terpilih ({selectedInfo.title})</Text>
+                <Text style={styles.coordinateValue}>
+                  {selectedInfo.latitude}, {selectedInfo.longitude}
+                </Text>
+              </>
+            )}
+          </View>
+        </InfoCard>
+        <InfoCard title="Alamat dari Koordinat" badge="Cached · On-Demand">
+          <Text style={styles.bodyText}>
+            Ubah koordinat Latitude dan Longitude menjadi alamat lengkap menggunakan Location.reverseGeocodeAsync dengan cache koordinat.
+          </Text>
+
+          <Text style={styles.label}>Sumber koordinat:</Text>
+          <View style={styles.presetChipRow}>
+            <Pressable
+              onPress={() => {
+                const lat = String(DEFAULT_CAMPUS_GEOFENCE.latitude);
+                const lng = String(DEFAULT_CAMPUS_GEOFENCE.longitude);
+                setRgLat(lat);
+                setRgLng(lng);
+                executeReverseGeocode(lat, lng);
+              }}
+              style={styles.presetChip}
+            >
+              <Ionicons name="school-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
+              <Text style={styles.presetChipText}>Kampus Default (-7.9467, 112.6156)</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                setRgLat('-7.9666');
+                setRgLng('112.6326');
+                executeReverseGeocode('-7.9666', '112.6326');
+              }}
+              style={styles.presetChip}
+            >
+              <Ionicons name="business-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
+              <Text style={styles.presetChipText}>Pusat Kota (-7.9666, 112.6326)</Text>
+            </Pressable>
+
+            {hasValidCoordinates(currentLocation) && (
+              <Pressable
+                onPress={() => {
+                  const lat = String(currentLocation.latitude);
+                  const lng = String(currentLocation.longitude);
+                  setRgLat(lat);
+                  setRgLng(lng);
+                  executeReverseGeocode(lat, lng);
+                }}
+                style={styles.presetChip}
+              >
+                <Ionicons name="navigate-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
+                <Text style={styles.presetChipText}>GPS Pengguna</Text>
+              </Pressable>
+            )}
+
+            {hasValidCoordinates(selectedMarker) && (
+              <Pressable
+                onPress={() => {
+                  const lat = String(selectedMarker.latitude);
+                  const lng = String(selectedMarker.longitude);
+                  setRgLat(lat);
+                  setRgLng(lng);
+                  executeReverseGeocode(lat, lng);
+                }}
+                style={styles.presetChip}
+              >
+                <Ionicons name="pin-outline" size={13} color={theme.colors.primary} style={{ marginRight: 4 }} />
+                <Text style={styles.presetChipText}>Titik Terpilih Peta</Text>
+              </Pressable>
+            )}
+          </View>
+
+          <View style={styles.rgInputRow}>
+            <View style={styles.rgInputCol}>
+              <Text style={styles.inputMiniLabel}>Latitude</Text>
+              <TextInput
+                value={rgLat}
+                onChangeText={setRgLat}
+                placeholder="-7.9467"
+                keyboardType="numeric"
+                style={styles.rgTextInput}
+              />
+            </View>
+            <View style={styles.rgInputCol}>
+              <Text style={styles.inputMiniLabel}>Longitude</Text>
+              <TextInput
+                value={rgLng}
+                onChangeText={setRgLng}
+                placeholder="112.6156"
+                keyboardType="numeric"
+                style={styles.rgTextInput}
+              />
+            </View>
+          </View>
+
+          <ActionButton
+            title={rgLoading ? 'Mencari alamat...' : 'Cari alamat koordinat'}
+            onPress={() => executeReverseGeocode()}
+            disabled={rgLoading}
+            icon="search-outline"
+          />
+
+          <Text style={styles.hint}>
+            Cache Geocoding: {rgCacheStats.size} titik tersimpan · {rgCacheStats.hits} cache hit.
+          </Text>
+
+          {rgLoading && (
+            <View style={styles.loadingBox}>
+              <ActivityIndicator size="small" color={theme.colors.primary} />
+              <Text style={styles.loadingBoxText}>Menghubungi layanan geocoding perangkat...</Text>
+            </View>
+          )}
+
+          {rgError ? (
+            <View style={styles.errorBox}>
+              <Ionicons name="alert-circle-outline" size={16} color={theme.colors.danger} style={{ marginRight: 6 }} />
+              <Text style={styles.errorText}>{rgError}</Text>
+            </View>
+          ) : null}
+
+          {rgResult && (
+            <View style={styles.rgResultCard}>
+              <View style={styles.rgResultHeader}>
+                <Ionicons name="checkmark-circle" size={18} color={theme.colors.success} style={{ marginRight: 6 }} />
+                <Text style={styles.rgResultTitle}>Alamat ditemukan</Text>
+                <View style={[styles.rgCacheBadge, rgResult.fromCache ? styles.rgCacheHit : styles.rgCacheLive]}>
+                  <Text style={[styles.rgCacheBadgeText, rgResult.fromCache ? styles.rgCacheHitText : styles.rgCacheLiveText]}>
+                    {rgResult.fromCache ? 'Dari Cache' : 'Live Geocoder'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.rgResultAddress}>{rgResult.address}</Text>
+
+              {rgResult.place && (
+                <View style={styles.rgDetailsBox}>
+                  {rgResult.place.street ? (
+                    <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Jalan:</Text> {rgResult.place.street} {rgResult.place.streetNumber || ''}</Text>
+                  ) : null}
+                  {rgResult.place.district ? (
+                    <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Distrik/Kelurahan:</Text> {rgResult.place.district}</Text>
+                  ) : null}
+                  {rgResult.place.city ? (
+                    <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Kota/Kabupaten:</Text> {rgResult.place.city}</Text>
+                  ) : null}
+                  {rgResult.place.region ? (
+                    <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Provinsi:</Text> {rgResult.place.region}</Text>
+                  ) : null}
+                  {rgResult.place.postalCode ? (
+                    <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Kode Pos:</Text> {rgResult.place.postalCode}</Text>
+                  ) : null}
+                  {rgResult.place.country ? (
+                    <Text style={styles.rgDetailRow}>• <Text style={styles.rgBold}>Negara:</Text> {rgResult.place.country}</Text>
+                  ) : null}
+                </View>
+              )}
+
+              <ActionButton
+                title="Jadikan pusat area pantauan"
+                onPress={applyRgAsGeofenceCenter}
+                secondary
+                icon="radio-outline"
+              />
+              {rgResult.fromCache && (
+                <ActionButton
+                  title="Segarkan alamat langsung (tanpa cache)"
+                  onPress={() => executeReverseGeocode(rgResult.latitude, rgResult.longitude, { forceRefresh: true })}
+                  secondary
+                  icon="refresh-outline"
+                />
+              )}
+            </View>
+          )}
+        </InfoCard>
+
+        <InfoCard title="Simulasi Masuk / Keluar Area" badge="Uji Geofence">
+          <Text style={styles.bodyText}>
+            Uji deteksi peristiwa Masuk (ENTER) dan Keluar (EXIT) secara instan menggunakan rumus Haversine tanpa berpindah lokasi fisik.
           </Text>
           <View style={styles.simulationBtnRow}>
-            <Pressable
+            <PressableScale
               onPress={() => simulatePosition('inside')}
               style={[styles.simButton, styles.simButtonInside]}
             >
               <Text style={styles.simButtonText}>Simulasi Masuk (ENTER)</Text>
-            </Pressable>
-            <Pressable
+            </PressableScale>
+            <PressableScale
               onPress={() => simulatePosition('outside')}
               style={[styles.simButton, styles.simButtonOutside]}
             >
               <Text style={styles.simButtonText}>Simulasi Keluar (EXIT)</Text>
-            </Pressable>
+            </PressableScale>
           </View>
-        </View>
+        </InfoCard>
 
-        <Text style={styles.hint}>
-          Pemantauan berjalan di foreground selama halaman Peta terbuka. Pusat area dan radius tersimpan di AsyncStorage perangkat. Toleransi hysteresis (8–20m) mencegah alarm palsu akibat drift sinyal GPS.
-        </Text>
-      </InfoCard>
+        <InfoCard title="Hemat Baterai (Info Teknis)" badge="Week 11">
+          <Text style={styles.bodyText}>
+            Strategi penghematan daya saat menggunakan sensor GPS dan geolokasi:
+          </Text>
 
-      {/* ============================================================== */}
-      {/* BATTERY OPTIMIZATION & RESOURCE MANAGEMENT                    */}
-      {/* ============================================================== */}
-      <InfoCard title="Location Battery Optimization" badge="Week 11 • Battery Management">
-        <Text style={styles.bodyText}>
-          Penerapan teknik optimalisasi daya baterai perangkat saat menggunakan layanan geolokasi dan sensor GPS:
-        </Text>
-
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>1. Tingkat Akurasi Sensor</Text>
-          <Text style={styles.optimizationValue}>Location.Accuracy.Balanced</Text>
-        </View>
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>2. Interval Waktu Pembaruan</Text>
-          <Text style={styles.optimizationValue}>10 detik (min. 4–10 detik)</Text>
-        </View>
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>3. Jarak Minimum Pembaruan</Text>
-          <Text style={styles.optimizationValue}>25 meter (min. 10–25 meter)</Text>
-        </View>
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>4. Filter Sinyal Rendah</Text>
-          <Text style={styles.optimizationValue}>Akurasi &gt; 100m diabaikan</Text>
-        </View>
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>5. Buffer Toleransi (Hysteresis)</Text>
-          <Text style={styles.optimizationValue}>8–20m (aktif: ±{getDefaultHysteresisMeters(geofenceRadius)}m)</Text>
-        </View>
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>6. Reverse Geocoding</Text>
-          <Text style={styles.optimizationValue}>Cache ±11m + On-Demand</Text>
-        </View>
-        <View style={styles.optimizationRow}>
-          <Text style={styles.optimizationTitle}>7. Pembersihan Subscription</Text>
-          <Text style={styles.optimizationValue}>remove() saat unmount / background</Text>
-        </View>
-
-        {/* Perbandingan Foreground vs Background Tracking */}
-        <View style={styles.trackingComparisonBox}>
-          <Text style={styles.comparisonHeading}>Perbedaan Foreground vs Background Tracking</Text>
-          <View style={styles.comparisonItem}>
-            <Text style={styles.comparisonType}>• Foreground Tracking (Dipakai di Praktikum TemuBarang):</Text>
-            <Text style={styles.comparisonDesc}>
-              Sensor lokasi hanya berjalan aktif saat aplikasi dibuka di layar. Menggunakan izin standard <Text style={styles.rgBold}>requestForegroundPermissionsAsync</Text>. Sangat hemat baterai karena listener langsung dilepas saat berpindah halaman atau aplikasi diminimalkan. Sepenuhnya kompatibel dengan Expo Go.
-            </Text>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>1. Tingkat Akurasi Sensor</Text>
+            <Text style={styles.optimizationValue}>Location.Accuracy.Balanced</Text>
           </View>
-          <View style={styles.comparisonItem}>
-            <Text style={styles.comparisonType}>• Background Tracking (Penjelasan Materi):</Text>
-            <Text style={styles.comparisonDesc}>
-              Memerlukan native background service (<Text style={styles.rgBold}>TaskManager</Text>) dan izin invasif <Text style={styles.rgBold}>ACCESS_BACKGROUND_LOCATION</Text>. Menguras baterai jika interval terlalu rapat karena CPU terus terjaga (wake-lock). Berisiko ditolak oleh sistem operasi / app store jika tidak ada urgensi navigasi/keamanan darurat.
-            </Text>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>2. Interval Waktu Pembaruan</Text>
+            <Text style={styles.optimizationValue}>10 detik (min. 4–10 detik)</Text>
           </View>
-        </View>
-      </InfoCard>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>3. Jarak Minimum Pembaruan</Text>
+            <Text style={styles.optimizationValue}>25 meter (min. 10–25 meter)</Text>
+          </View>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>4. Filter Sinyal Rendah</Text>
+            <Text style={styles.optimizationValue}>Akurasi &gt; 100m diabaikan</Text>
+          </View>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>5. Buffer Toleransi (Hysteresis)</Text>
+            <Text style={styles.optimizationValue}>8–20m (aktif: ±{getDefaultHysteresisMeters(geofenceRadius)}m)</Text>
+          </View>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>6. Reverse Geocoding</Text>
+            <Text style={styles.optimizationValue}>Cache ±11m + On-Demand</Text>
+          </View>
+          <View style={styles.optimizationRow}>
+            <Text style={styles.optimizationTitle}>7. Pembersihan Subscription</Text>
+            <Text style={styles.optimizationValue}>remove() saat unmount / background</Text>
+          </View>
+
+          <View style={styles.trackingComparisonBox}>
+            <Text style={styles.comparisonHeading}>Perbedaan Foreground vs Background Tracking</Text>
+            <View style={styles.comparisonItem}>
+              <Text style={styles.comparisonType}>• Foreground Tracking (Dipakai di TemuBarang):</Text>
+              <Text style={styles.comparisonDesc}>
+                Sensor lokasi hanya aktif saat layar dibuka (<Text style={styles.rgBold}>requestForegroundPermissionsAsync</Text>). Hemat baterai karena listener dilepas otomatis saat berpindah layar atau aplikasi diminimalkan.
+              </Text>
+            </View>
+            <View style={styles.comparisonItem}>
+              <Text style={styles.comparisonType}>• Background Tracking (Penjelasan Materi):</Text>
+              <Text style={styles.comparisonDesc}>
+                Memerlukan background service (<Text style={styles.rgBold}>TaskManager</Text>) dan izin <Text style={styles.rgBold}>ACCESS_BACKGROUND_LOCATION</Text>. Menguras baterai karena CPU terus terjaga.
+              </Text>
+            </View>
+          </View>
+        </InfoCard>
+      </Collapsible>
     </ScrollView>
   );
 }
@@ -1631,32 +1691,33 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
   content: { paddingBottom: 32, paddingTop: 2 },
-  heading: { fontSize: 24, fontWeight: '900', color: theme.colors.text, marginBottom: 5, letterSpacing: -0.5 },
-  description: { color: theme.colors.textMuted, fontSize: 12, lineHeight: 19, marginBottom: 15 },
-  card: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: theme.colors.border, borderRadius: 18, padding: 15, marginBottom: 14, shadowColor: '#17365D', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.05, shadowRadius: 10, elevation: 2 },
+  heading: { ...theme.type.h1, color: theme.colors.text, marginBottom: 4 },
+  description: { ...theme.type.bodySm, color: theme.colors.textMuted, marginBottom: 14 },
+  card: { backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.lg, padding: 16, marginBottom: 14, ...theme.shadow.sm },
   cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  cardTitle: { color: theme.colors.text, fontSize: 14, fontWeight: '900', letterSpacing: -0.15 },
-  cardBadge: { backgroundColor: theme.colors.primarySoft, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 10 },
-  cardBadgeText: { color: theme.colors.primary, fontSize: 10, fontWeight: '800' },
-  bodyText: { color: '#596A80', fontSize: 11, lineHeight: 18, marginBottom: 8 },
-  muted: { color: '#7C899B', fontSize: 11, lineHeight: 18, marginVertical: 6 },
+  cardTitle: { ...theme.type.h3, color: theme.colors.text },
+  cardBadge: { backgroundColor: theme.colors.primarySoft, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
+  cardBadgeText: { color: theme.colors.primary, fontSize: 12, fontWeight: '700' },
+  bodyText: { color: theme.colors.textMuted, fontSize: 13, lineHeight: 19, marginBottom: 8 },
+  muted: { color: theme.colors.textMuted, fontSize: 13, lineHeight: 19, marginVertical: 6 },
 
   // Filter chips
-  filterChipRow: { flexDirection: 'row', gap: 8, marginBottom: 9 },
-  filterChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 10, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#E2E8F0' },
+  mapTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
+  filterChipRow: { flexDirection: 'row', gap: 8, marginBottom: 10, flexWrap: 'wrap' },
+  filterChip: { flexDirection: 'row', alignItems: 'center', minHeight: 38, paddingHorizontal: 12, paddingVertical: 7, borderRadius: theme.radius.pill, backgroundColor: theme.colors.surfaceMuted, borderWidth: 1, borderColor: theme.colors.border },
   filterChipActive: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
-  filterDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
-  filterChipText: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  filterDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
+  filterChipText: { fontSize: 13, fontWeight: '700', color: theme.colors.textMuted },
   filterChipTextActive: { color: '#FFFFFF' },
 
   // Map Frame & MapView
-  mapFrame: { height: 320, overflow: 'hidden', borderRadius: 16, borderWidth: 1, borderColor: '#DFE7F0', position: 'relative' },
+  mapFrame: { height: 365, overflow: 'hidden', borderRadius: theme.radius.lg, borderWidth: 1, borderColor: theme.colors.border, position: 'relative' },
   map: { width: '100%', height: '100%' },
   mapLoadingOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(248, 250, 252, 0.85)', alignItems: 'center', justifyContent: 'center', zIndex: 10 },
   mapLoadingText: { color: '#475569', fontSize: 11, fontWeight: '700', marginTop: 8 },
 
   // Map HUD
-  mapHud: { position: 'absolute', top: 10, left: 10, zIndex: 5 },
+  mapHud: { position: 'absolute', top: 10, right: 54, zIndex: 5 },
   hudBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(15, 23, 42, 0.78)', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
   hudText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
@@ -1693,17 +1754,30 @@ const styles = StyleSheet.create({
   coordDivider: { width: 1, backgroundColor: '#E2E8F0', marginVertical: 2 },
   coordLabel: { fontSize: 9, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' },
   coordVal: { fontSize: 12, fontWeight: '900', color: theme.colors.text, fontVariant: ['tabular-nums'], marginTop: 1 },
-  selectedMarkerAddress: { fontSize: 11, color: theme.colors.primaryDark, lineHeight: 17, marginTop: 4 },
-  selectedMarkerAccuracy: { fontSize: 10, color: '#64748B', marginTop: 3 },
-  selectedMarkerActions: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  markerActionSecondary: { flex: 1, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
-  markerActionSecondaryText: { color: theme.colors.primary, fontSize: 11, fontWeight: '800' },
-  markerActionPrimary: { flex: 1.4, minHeight: 40, borderRadius: 10, backgroundColor: theme.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
-  markerActionPrimaryText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
+  markerAddressRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5, marginTop: 4 },
+  selectedMarkerAddress: { flex: 1, fontSize: 13, color: theme.colors.text, lineHeight: 19 },
+  selectedMarkerAccuracy: { fontSize: 12, color: theme.colors.textMuted, marginTop: 4 },
+  selectedMarkerActions: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  markerActionSecondary: { flex: 1, minHeight: 44, borderRadius: theme.radius.sm, borderWidth: 1, borderColor: theme.colors.primaryBorder, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
+  markerActionSecondaryText: { color: theme.colors.primary, fontSize: 13, fontWeight: '700' },
+  markerActionPrimary: { flex: 1.3, minHeight: 44, borderRadius: theme.radius.sm, backgroundColor: theme.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
+  markerActionPrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
 
   // Empty Selection Hint
-  emptySelectionBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', borderRadius: 11, borderWidth: 1, borderColor: '#EDF2F7', padding: 10, marginTop: 10 },
-  emptySelectionText: { flex: 1, color: '#64748B', fontSize: 10.5, lineHeight: 16 },
+  emptySelectionBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.surfaceMuted, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.colors.border, padding: 12, marginTop: 12 },
+  emptySelectionText: { flex: 1, color: theme.colors.textMuted, fontSize: 13, lineHeight: 19 },
+
+  // Quick GPS Bar
+  quickGpsCard: { backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.lg, padding: 15, marginBottom: 12, ...theme.shadow.sm },
+  quickGpsHeader: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 11 },
+  quickGpsIconWrap: { width: 40, height: 40, borderRadius: 12, backgroundColor: theme.colors.primarySoft, alignItems: 'center', justifyContent: 'center' },
+  quickGpsTitle: { ...theme.type.h3, color: theme.colors.text },
+  quickGpsSub: { fontSize: 13, lineHeight: 18, color: theme.colors.textMuted, marginTop: 1 },
+  quickGpsActions: { flexDirection: 'row', gap: 9 },
+  quickGpsPrimaryBtn: { flex: 1, minHeight: 46, borderRadius: theme.radius.md, backgroundColor: theme.colors.primary, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
+  quickGpsPrimaryText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  quickGpsSecondaryBtn: { minHeight: 46, borderRadius: theme.radius.md, backgroundColor: theme.colors.primarySoft, borderWidth: 1, borderColor: theme.colors.primaryBorder, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
+  quickGpsSecondaryText: { color: theme.colors.primary, fontSize: 14, fontWeight: '700' },
 
   // Coordinate display
   coordinateBox: { backgroundColor: '#F7FAFE', borderRadius: 13, padding: 12, marginVertical: 8, borderWidth: 1, borderColor: '#E7EDF5' },
@@ -1713,11 +1787,11 @@ const styles = StyleSheet.create({
   addressText: { color: theme.colors.primary, fontSize: 11, lineHeight: 18, marginTop: 8 },
 
   // Buttons
-  button: { minHeight: 46, borderRadius: 12, backgroundColor: theme.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 10, marginTop: 8 },
+  button: { minHeight: 48, borderRadius: theme.radius.md, backgroundColor: theme.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 11, marginTop: 8 },
   buttonInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   buttonIcon: { marginRight: 6 },
-  buttonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800', textAlign: 'center' },
-  secondaryButton: { backgroundColor: theme.colors.primarySoft, borderWidth: 1, borderColor: '#D6E4F7' },
+  buttonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  secondaryButton: { backgroundColor: theme.colors.primarySoft, borderWidth: 1, borderColor: theme.colors.primaryBorder },
   secondaryButtonText: { color: theme.colors.primary },
   disabledButton: { opacity: 0.5 },
   gpsActionRow: { gap: 4, marginTop: 4 },

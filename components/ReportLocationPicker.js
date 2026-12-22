@@ -1,19 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import MapView, { Marker } from 'react-native-maps';
-import * as Location from 'expo-location';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import MapView, { Marker } from './MapAdapter';
+import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../theme';
-import { formatGeocodedAddress, getCurrentLocationWithAddress, reverseGeocodeCoordinates } from '../services/location';
+import { getCurrentLocationWithAddress, reverseGeocodeCoordinates } from '../services/location';
 import { hasValidCoordinates } from '../utils/locationMath';
+import PressableScale from './ui/PressableScale';
 
 const DEFAULT_REGION = {
-  latitude: -7.9666,
-  longitude: 112.6326,
-  latitudeDelta: 0.035,
-  longitudeDelta: 0.035,
+  latitude: -7.9216,
+  longitude: 112.5966,
+  latitudeDelta: 0.015,
+  longitudeDelta: 0.015,
 };
 
-export default function ReportLocationPicker({ visible, initialCoordinate, initialAddress = '', initialAccuracy = null, onClose, onSelect }) {
+export default function ReportLocationPicker({
+  visible,
+  initialCoordinate,
+  initialAddress = '',
+  initialAccuracy = null,
+  onClose,
+  onSelect,
+}) {
   const mapRef = useRef(null);
   const geocodeSequence = useRef(0);
   const [coordinate, setCoordinate] = useState(null);
@@ -23,10 +32,10 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
   const [error, setError] = useState('');
   const [accuracy, setAccuracy] = useState(null);
 
-  const validInitial = useMemo(() => hasValidCoordinates(initialCoordinate), [
-    initialCoordinate?.latitude,
-    initialCoordinate?.longitude,
-  ]);
+  const validInitial = useMemo(
+    () => hasValidCoordinates(initialCoordinate),
+    [initialCoordinate?.latitude, initialCoordinate?.longitude]
+  );
 
   useEffect(() => {
     if (!visible) {
@@ -39,7 +48,7 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
       : { latitude: DEFAULT_REGION.latitude, longitude: DEFAULT_REGION.longitude };
     setCoordinate(validInitial ? start : null);
     setRegion({ ...start, latitudeDelta: 0.012, longitudeDelta: 0.012 });
-    setAddress(validInitial ? (initialAddress || '') : '');
+    setAddress(validInitial ? initialAddress || '' : '');
     setAccuracy(validInitial && Number.isFinite(initialAccuracy) ? initialAccuracy : null);
     setError('');
     setResolving(false);
@@ -53,7 +62,8 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
           if (res.warning) setError(res.warning);
         })
         .catch(() => {
-          if (sequence === geocodeSequence.current) setError('Alamat tidak dapat dimuat. Koordinat tetap dapat digunakan.');
+          if (sequence === geocodeSequence.current)
+            setError('Alamat tidak dapat dimuat. Koordinat tetap dapat digunakan.');
         })
         .finally(() => {
           if (sequence === geocodeSequence.current) setResolving(false);
@@ -104,7 +114,8 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
       mapRef.current?.animateToRegion({ ...next, latitudeDelta: 0.012, longitudeDelta: 0.012 }, 450);
       if (result.geocodingWarning) setError(result.geocodingWarning);
     } catch (locationError) {
-      if (sequence === geocodeSequence.current) setError(locationError?.message || 'Lokasi perangkat tidak dapat diambil.');
+      if (sequence === geocodeSequence.current)
+        setError(locationError?.message || 'Lokasi perangkat tidak dapat diambil.');
     } finally {
       if (sequence === geocodeSequence.current) setResolving(false);
     }
@@ -115,7 +126,8 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
       setError('Pilih titik pada peta terlebih dahulu.');
       return;
     }
-    const readableAddress = address || `Koordinat ${coordinate.latitude.toFixed(6)}, ${coordinate.longitude.toFixed(6)}`;
+    const readableAddress =
+      address || `Koordinat ${coordinate.latitude.toFixed(6)}, ${coordinate.longitude.toFixed(6)}`;
     geocodeSequence.current += 1;
     onSelect?.({
       latitude: coordinate.latitude,
@@ -129,14 +141,21 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
         <View style={styles.header}>
           <View style={styles.headerCopy}>
-            <Text style={styles.title}>Pilih Lokasi Barang</Text>
-            <Text style={styles.subtitle}>Ketuk peta untuk menentukan lokasi terakhir atau lokasi barang ditemukan.</Text>
+            <Text style={styles.title}>Pilih di Peta</Text>
+            <Text style={styles.subtitle}>
+              Ketuk peta atau geser pin untuk menandai lokasi barang.
+            </Text>
           </View>
-          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Tutup pemilih lokasi" style={styles.closeButton}>
-            <Text style={styles.closeText}>✕</Text>
+          <Pressable
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Tutup pemilih lokasi"
+            style={styles.closeButton}
+          >
+            <Ionicons name="close" size={22} color={theme.colors.textMuted} />
           </Pressable>
         </View>
 
@@ -157,64 +176,172 @@ export default function ReportLocationPicker({ visible, initialCoordinate, initi
                 draggable
                 onDragEnd={event => handleMapPress({ nativeEvent: { coordinate: event.nativeEvent.coordinate } })}
                 title="Lokasi Barang"
-                description="Geser marker untuk menyesuaikan titik lokasi"
-                pinColor="#1565C0"
+                description="Geser pin untuk menyesuaikan titik lokasi"
+                pinColor={theme.colors.primary}
               />
             ) : null}
           </MapView>
         </View>
 
         <View style={styles.panel}>
-          <Text style={styles.panelTitle}>Titik yang dipilih</Text>
-          {hasValidCoordinates(coordinate) ? (
-            <>
-              <Text style={styles.coordinate}>Lat: {coordinate.latitude.toFixed(6)}  •  Lng: {coordinate.longitude.toFixed(6)}</Text>
-              <Text style={styles.address}>{resolving ? 'Mencari alamat...' : address || 'Alamat belum tersedia; koordinat tetap akan disimpan.'}</Text>
-              {Number.isFinite(accuracy) ? <Text style={styles.accuracy}>Akurasi GPS: ±{Math.round(accuracy)} meter</Text> : null}
-            </>
-          ) : <Text style={styles.subtitle}>Belum ada titik dipilih.</Text>}
-          {!!error && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
-          {resolving ? <ActivityIndicator color="#1565C0" style={styles.spinner} /> : null}
-          <Pressable onPress={useDeviceLocation} disabled={resolving} style={[styles.secondaryButton, resolving && styles.disabled]}>
-            <Text style={styles.secondaryText}>◎ Gunakan Lokasi GPS Saya</Text>
-          </Pressable>
-          <View style={styles.actions}>
-            <Pressable onPress={onClose} style={styles.cancelButton}><Text style={styles.cancelText}>Batal</Text></Pressable>
-            <Pressable onPress={confirm} disabled={!hasValidCoordinates(coordinate) || resolving} style={[styles.confirmButton, (!hasValidCoordinates(coordinate) || resolving) && styles.disabled]}>
-              <Text style={styles.confirmText}>Gunakan Titik Ini</Text>
-            </Pressable>
+          <View style={styles.panelHeader}>
+            <Ionicons name="location" size={18} color={theme.colors.primary} />
+            <Text style={styles.panelTitle}>Titik yang dipilih</Text>
+            {resolving ? <ActivityIndicator size="small" color={theme.colors.primary} /> : null}
           </View>
-          <Text style={styles.privacyNote}>Pilih area umum seperti gedung, perpustakaan, atau kantin. Hindari mencantumkan alamat rumah dan titik pribadi yang sensitif.</Text>
+          {hasValidCoordinates(coordinate) ? (
+            <View style={styles.pointCard}>
+              <Text style={styles.address}>
+                {resolving
+                  ? 'Mencari nama tempat...'
+                  : address || 'Nama tempat belum tersedia; koordinat tetap tersimpan.'}
+              </Text>
+              <Text style={styles.coordinate}>
+                {coordinate.latitude.toFixed(6)}, {coordinate.longitude.toFixed(6)}
+                {Number.isFinite(accuracy) ? `  ·  ±${Math.round(accuracy)} m` : ''}
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.emptyHint}>Ketuk peta di atas untuk menandai titik lokasi.</Text>
+          )}
+          {!!error && (
+            <Text accessibilityLiveRegion="polite" style={styles.error}>
+              {error}
+            </Text>
+          )}
+          <PressableScale
+            onPress={useDeviceLocation}
+            disabled={resolving}
+            accessibilityRole="button"
+            style={[styles.secondaryButton, resolving && styles.disabled]}
+          >
+            <Ionicons name="navigate-outline" size={17} color={theme.colors.primary} />
+            <Text style={styles.secondaryText}>Pakai lokasi saya</Text>
+          </PressableScale>
+          <View style={styles.actions}>
+            <PressableScale onPress={onClose} accessibilityRole="button" style={styles.cancelButton}>
+              <Text style={styles.cancelText}>Batal</Text>
+            </PressableScale>
+            <PressableScale
+              onPress={confirm}
+              disabled={!hasValidCoordinates(coordinate) || resolving}
+              accessibilityRole="button"
+              style={[
+                styles.confirmButton,
+                (!hasValidCoordinates(coordinate) || resolving) && styles.disabled,
+              ]}
+            >
+              <Text style={styles.confirmText}>Gunakan titik ini</Text>
+            </PressableScale>
+          </View>
+          <Text style={styles.privacyNote}>
+            Pilih area umum kampus (gedung, perpustakaan, kantin). Hindari alamat rumah pribadi.
+          </Text>
         </View>
-      </View>
+      </SafeAreaView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: theme.colors.background, paddingTop: 44 },
-  header: { paddingHorizontal: 20, paddingBottom: 14, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  container: { flex: 1, backgroundColor: theme.colors.background },
+  header: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
   headerCopy: { flex: 1 },
-  title: { color: theme.colors.text, fontSize: 20, fontWeight: '900', letterSpacing: -0.4 },
-  subtitle: { color: theme.colors.textMuted, fontSize: 11, lineHeight: 17, marginTop: 5 },
-  closeButton: { width: 44, height: 44, borderRadius: 14, backgroundColor: '#EAF0F7', alignItems: 'center', justifyContent: 'center' },
-  closeText: { color: '#42536A', fontSize: 18, fontWeight: '800' },
-  mapFrame: { flex: 1, marginHorizontal: 14, overflow: 'hidden', borderRadius: 17, borderWidth: 1, borderColor: '#DFE7F0' },
+  title: { ...theme.type.h1, color: theme.colors.text },
+  subtitle: { ...theme.type.bodySm, color: theme.colors.textMuted, marginTop: 3 },
+  closeButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: theme.colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mapFrame: {
+    flex: 1,
+    marginHorizontal: 16,
+    overflow: 'hidden',
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
   map: { flex: 1 },
-  panel: { padding: 17, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#E6ECF3', gap: 9 },
-  panelTitle: { color: theme.colors.text, fontSize: 14, fontWeight: '900' },
-  coordinate: { color: theme.colors.text, fontSize: 11, fontWeight: '800' },
-  address: { color: theme.colors.primary, fontSize: 11, lineHeight: 17 },
-  accuracy: { color: theme.colors.textMuted, fontSize: 10 },
-  error: { color: theme.colors.danger, backgroundColor: theme.colors.dangerSoft, padding: 9, borderRadius: 10, fontSize: 10, lineHeight: 16 },
-  spinner: { marginVertical: 2 },
-  secondaryButton: { minHeight: 46, borderRadius: 13, borderWidth: 1, borderColor: '#D6E4F7', backgroundColor: theme.colors.primarySoft, alignItems: 'center', justifyContent: 'center' },
-  secondaryText: { color: theme.colors.primary, fontWeight: '800', fontSize: 11 },
-  actions: { flexDirection: 'row', gap: 9, marginTop: 2 },
-  cancelButton: { flex: 1, minHeight: 48, borderRadius: 13, borderWidth: 1, borderColor: '#DFE7F0', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
-  cancelText: { color: '#596A80', fontWeight: '800', fontSize: 12 },
-  confirmButton: { flex: 1.5, minHeight: 48, borderRadius: 13, backgroundColor: theme.colors.primary, alignItems: 'center', justifyContent: 'center' },
-  confirmText: { color: '#FFFFFF', fontWeight: '900', fontSize: 12 },
+  panel: {
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 18,
+    marginTop: 12,
+    backgroundColor: theme.colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+    gap: 10,
+  },
+  panelHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  panelTitle: { ...theme.type.h3, color: theme.colors.text, flex: 1 },
+  pointCard: {
+    backgroundColor: theme.colors.primarySoft,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.primaryBorder,
+    padding: 12,
+    gap: 4,
+  },
+  address: { ...theme.type.bodySm, fontWeight: '600', color: theme.colors.text },
+  coordinate: { ...theme.type.caption, color: theme.colors.textMuted },
+  emptyHint: { ...theme.type.bodySm, color: theme.colors.textMuted },
+  error: {
+    color: theme.colors.danger,
+    backgroundColor: theme.colors.dangerSoft,
+    padding: 10,
+    borderRadius: theme.radius.sm,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  secondaryButton: {
+    minHeight: 48,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.primaryBorder,
+    backgroundColor: theme.colors.primarySoft,
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryText: { color: theme.colors.primary, fontWeight: '700', fontSize: 14 },
+  actions: { flexDirection: 'row', gap: 10, marginTop: 2 },
+  cancelButton: {
+    flex: 1,
+    minHeight: theme.size.button,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.surface,
+  },
+  cancelText: { color: theme.colors.textMuted, fontWeight: '700', fontSize: 15 },
+  confirmButton: {
+    flex: 1.5,
+    minHeight: theme.size.button,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmText: { color: theme.colors.onPrimary, fontWeight: '700', fontSize: 15 },
   disabled: { opacity: 0.5 },
-  privacyNote: { color: '#8491A3', fontSize: 9, lineHeight: 14, textAlign: 'center' },
+  privacyNote: {
+    color: theme.colors.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
+    textAlign: 'center',
+  },
 });
