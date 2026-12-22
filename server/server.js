@@ -111,6 +111,8 @@ function createApp({dataDir=path.join(__dirname,'data'),secret,pushSender=sendEx
   db.revokedJtis = Array.isArray(db.revokedJtis) ? db.revokedJtis : [];
   db.moderationReports = Array.isArray(db.moderationReports) ? db.moderationReports : [];
   db.pushTokens = Array.isArray(db.pushTokens) ? db.pushTokens : [];
+  db.manualClaims = Array.isArray(db.manualClaims) ? db.manualClaims : [];
+  db.coordinationMessages = Array.isArray(db.coordinationMessages) ? db.coordinationMessages : [];
   db.barang = (Array.isArray(db.barang) ? db.barang : initialBarang).map(item => {
     const normalized = normalizeBarang(item);
     // Migrasi satu kali: rahasia verifikasi lama yang tersimpan plaintext diubah menjadi hash scrypt.
@@ -508,12 +510,476 @@ function createApp({dataDir=path.join(__dirname,'data'),secret,pushSender=sendEx
         jenisLaporan,status:statusAwal,pelapor:auth.user.name,ownerId:auth.user.id,
         verificationStatus:'Belum diverifikasi',
         verificationSecretHash:jenisLaporan==='Hilang'?hashPassword(body.verificationSecret.trim().toLocaleLowerCase('id')):'',
-        latitude,longitude,accuracy,alamat:validStr(body.alamat,1,300)?body.alamat.trim():''
+        latitude,longitude,accuracy,alamat:validStr(body.alamat,1,300)?body.alamat.trim():'',
+        kontak:validStr(body.kontak,1,140)?body.kontak.trim():''
       };
       db.barang.push(b);save();
       if (jenisLaporan === 'Ditemukan') schedulePotentialMatchNotifications(b);
       return send(201,{data:publicBarang(b,auth.user.id)});
     }
+    // =========================================================================
+    // VERIFIKASI BUKTI MANUAL OLEH PENEMU & RUANG KOORDINASI PASANGAN TERVERIFIKASI
+    // =========================================================================
+    const manualRespondMatch = url.pathname.match(/^\/barang\/(\d+)\/manual-claim\/(\d+)\/respond$/);
+    if (manualRespondMatch && req.method === 'POST') {
+      const foundId = Number(manualRespondMatch[1]);
+      const claimId = Number(manualRespondMatch[2]);
+      const foundReport = db.barang.find(x => x.id === foundId);
+      if (!foundReport || foundReport.jenisLaporan !== 'Ditemukan') {
+        return send(404, { message: 'Laporan barang temuan tidak ditemukan.' });
+      }
+      if (Number(foundReport.ownerId) !== Number(auth.user.id)) {
+        return send(403, { message: 'Hanya pelapor barang temuan yang dapat meninjau bukti kepemilikan ini.' });
+      }
+      const claim = db.manualClaims.find(c => c.id === claimId && Number(c.foundReportId) === foundId);
+      if (!claim) return send(404, { message: 'Pengajuan klaim manual tidak ditemukan.' });
+      if (claim.status !== 'Menunggu Persetujuan') {
+        return send(409, { message: 'Pengajuan klaim ini sudah pernah diproses.' });
+      }
+      const decision = typeof body.decision === 'string' ? body.decision.trim().toLowerCase() : '';
+      if (!['approve', 'reject'].includes(decision)) {
+        return send(400, { message: 'Keputusan harus berupa approve atau reject.' });
+      }
+      const note = validStr(body.note, 1, 240) ? body.note.trim() : '';
+
+      if (decision === 'reject') {
+        claim.status = 'Ditolak';
+        claim.reviewerNote = note || 'Bukti belum sesuai dengan ciri barang yang ditemukan.';
+        claim.respondedAt = new Date().toISOString();
+        save();
+        scheduleUserNotification(claim.claimantId, {
+          title: 'Pengajuan bukti klaim belum disetujui',
+          body: claim.reviewerNote,
+          data: { type: 'claim_update', barangId: Number(foundReport.id), relatedLostReportId: Number(claim.lostReportId) },
+        });
+        return send(200, { message: 'Pengajuan klaim ditolak.', claim });
+      }
+
+      // decision === 'approve'
+      if (foundReport.status !== 'Menunggu Pemilik' || foundReport.matchedReportId) {
+        return send(409, { message: 'Barang temuan ini sudah dipasangkan dengan laporan lain.' });
+      }
+      const lostReport = claim.lostReportId
+        ? db.barang.find(item => item.id === Number(claim.lostReportId))
+        : null;
+      if (claim.lostReportId && (!lostReport || lostReport.jenisLaporan !== 'Hilang' || lostReport.status !== 'Belum Ditemukan' || lostReport.matchedReportId)) {
+        return send(409, { message: 'Laporan kehilangan pengklaim sudah tidak aktif atau telah dipasangkan.' });
+      }
+
+      const matchedAt = new Date().toISOString();
+      foundReport.status = 'Menunggu Pengambilan';
+      foundReport.verificationStatus = 'Terverifikasi';
+      foundReport.matchedAt = matchedAt;
+      if (lostReport) {
+        foundReport.matchedReportId = lostReport.id;
+        lostReport.status = 'Menunggu Pengambilan';
+        lostReport.verificationStatus = 'Terverifikasi';
+        lostReport.matchedReportId = foundReport.id;
+        lostReport.matchedAt = matchedAt;
+        if (claim.claimantKontak && !lostReport.kontak) {
+          lostReport.kontak = claim.claimantKontak;
+        }
+      } else {
+        foundReport.claimedByUserId = claim.claimantId;
+        foundReport.claimedByName = claim.claimantName;
+        foundReport.claimantKontak = claim.claimantKontak || '';
+      }
+
+      claim.status = 'Disetujui';
+      claim.reviewerNote = note;
+      claim.respondedAt = matchedAt;
+      db.manualClaims.forEach(other => {
+        if (
+          other.id !== claim.id &&
+          other.status === 'Menunggu Persetujuan' &&
+          (Number(other.foundReportId) === foundReport.id || (lostReport && Number(other.lostReportId) === lostReport.id))
+        ) {
+          other.status = 'Ditolak';
+          other.reviewerNote = 'Laporan telah dipasangkan dengan klaim yang terverifikasi.';
+          other.respondedAt = matchedAt;
+        }
+      });
+      save();
+      scheduleUserNotification(claim.claimantId, {
+        title: 'Bukti kepemilikan disetujui penemu!',
+        body: 'Klaimmu disetujui. Buka Detail Laporan untuk melihat kontak & chat koordinasi pengambilan.',
+        data: {
+          type: 'claim_update',
+          barangId: Number(lostReport ? lostReport.id : foundReport.id),
+          relatedFoundReportId: Number(foundReport.id),
+        },
+      });
+      return send(200, {
+        message: 'Klaim disetujui! Ruang kontak & chat koordinasi telah dibuka.',
+        foundItem: publicBarang(foundReport, auth.user.id),
+        lostItem: lostReport ? publicBarang(lostReport, auth.user.id) : null,
+        claim,
+      });
+    }
+
+    const extraMatch = url.pathname.match(/^\/barang\/(\d+)\/(manual-claims|manual-claim|coordination)(?:\/(messages|contact))?$/);
+    if (extraMatch) {
+      const targetId = Number(extraMatch[1]);
+      const section = extraMatch[2];
+      const subAction = extraMatch[3] || null;
+      const targetItem = db.barang.find(x => x.id === targetId);
+      if (!targetItem) return send(404, { message: 'Barang tidak ditemukan.' });
+
+      if (section === 'manual-claims' && req.method === 'GET' && !subAction) {
+        const isFinder = Number(targetItem.ownerId) === Number(auth.user.id);
+        const list = db.manualClaims
+          .filter(c => Number(c.foundReportId) === targetId && (isFinder || Number(c.claimantId) === Number(auth.user.id)))
+          .sort((a, b) => b.id - a.id)
+          .map(c => {
+            const lostRef = c.lostReportId ? db.barang.find(item => item.id === Number(c.lostReportId)) : null;
+            return {
+              id: c.id,
+              foundReportId: c.foundReportId,
+              lostReportId: c.lostReportId || null,
+              lostReportName: lostRef?.nama || 'Klaim Langsung (Tanpa Laporan Hilang)',
+              claimantName: isFinder || Number(c.claimantId) === Number(auth.user.id) ? c.claimantName : 'Mahasiswa',
+              proofMessage: c.proofMessage,
+              status: c.status,
+              reviewerNote: c.reviewerNote || '',
+              createdAt: c.createdAt,
+              respondedAt: c.respondedAt || null,
+            };
+          });
+        return send(200, { data: list });
+      }
+
+      if (section === 'manual-claim' && req.method === 'POST' && !subAction) {
+        if (targetItem.jenisLaporan !== 'Ditemukan') {
+          return send(400, { message: 'Pengajuan bukti manual hanya berlaku pada laporan barang ditemukan.' });
+        }
+        if (Number(targetItem.ownerId) === Number(auth.user.id)) {
+          return send(403, { message: 'Anda tidak dapat mengklaim laporan temuan milik sendiri.' });
+        }
+        if (targetItem.status !== 'Menunggu Pemilik' || targetItem.matchedReportId) {
+          return send(409, { message: 'Barang temuan ini sudah dipasangkan atau selesai.' });
+        }
+        const lostReportId = body.lostReportId ? Number(body.lostReportId) : null;
+        const lostReport = lostReportId ? db.barang.find(item => item.id === lostReportId) : null;
+        if (lostReportId) {
+          if (!lostReport || lostReport.jenisLaporan !== 'Hilang') {
+            return send(404, { message: 'Laporan kehilangan tidak ditemukan.' });
+          }
+          if (Number(lostReport.ownerId) !== Number(auth.user.id)) {
+            return send(403, { message: 'Gunakan laporan kehilangan yang dibuat oleh akun Anda sendiri.' });
+          }
+          if (lostReport.status !== 'Belum Ditemukan' || lostReport.matchedReportId) {
+            return send(409, { message: 'Laporan kehilangan Anda sudah terpasang atau tidak aktif.' });
+          }
+        }
+        if (!validStr(body.proofMessage, 10, 500)) {
+          return send(400, { message: 'Tuliskan bukti kepemilikan detail minimal 10 karakter agar penemu dapat memastikannya.' });
+        }
+        const claimantKontak = validStr(body.kontak, 1, 140) ? body.kontak.trim() : (lostReport?.kontak || '');
+        const existingPending = db.manualClaims.find(
+          c =>
+            Number(c.foundReportId) === targetItem.id &&
+            Number(c.claimantId) === Number(auth.user.id) &&
+            c.status === 'Menunggu Persetujuan'
+        );
+        if (existingPending) {
+          existingPending.lostReportId = lostReport ? lostReport.id : null;
+          existingPending.proofMessage = body.proofMessage.trim();
+          existingPending.claimantKontak = claimantKontak;
+          existingPending.updatedAt = new Date().toISOString();
+          save();
+          return send(200, {
+            message: 'Bukti kepemilikan berhasil diperbarui dan menunggu peninjauan penemu.',
+            claim: existingPending,
+          });
+        }
+        const newClaim = {
+          id: Math.max(0, ...db.manualClaims.map(c => Number(c.id) || 0)) + 1,
+          foundReportId: targetItem.id,
+          lostReportId: lostReport ? lostReport.id : null,
+          claimantId: auth.user.id,
+          claimantName: auth.user.name,
+          finderId: targetItem.ownerId,
+          proofMessage: body.proofMessage.trim(),
+          claimantKontak,
+          status: 'Menunggu Persetujuan',
+          reviewerNote: '',
+          createdAt: new Date().toISOString(),
+        };
+        db.manualClaims.push(newClaim);
+        save();
+        scheduleUserNotification(targetItem.ownerId, {
+          title: 'Ada pengajuan bukti kepemilikan baru',
+          body: `${auth.user.name} mengirim bukti kepemilikan untuk "${targetItem.nama}". Buka detail laporan untuk meninjau.`,
+          data: {
+            type: 'claim_update',
+            barangId: Number(targetItem.id),
+            ...(lostReport ? { relatedLostReportId: Number(lostReport.id) } : {}),
+          },
+        });
+        return send(201, {
+          message: 'Bukti kepemilikan terkirim ke penemu barang. Tunggu penemu menyetujuinya.',
+          claim: newClaim,
+        });
+      }
+
+      if (section === 'coordination') {
+        const pairedReport = targetItem.matchedReportId
+          ? db.barang.find(item => item.id === Number(targetItem.matchedReportId))
+          : null;
+        const isDirectClaim = Boolean(targetItem.claimedByUserId);
+        const isDirectFinder = Boolean(targetItem.finderUserId);
+        if (!pairedReport && !isDirectClaim && !isDirectFinder) {
+          return send(409, { message: 'Ruang koordinasi hanya terbuka setelah klaim disetujui/terverifikasi.' });
+        }
+        const isTargetOwner = Number(targetItem.ownerId) === Number(auth.user.id);
+        const isPairedOwner = pairedReport ? Number(pairedReport.ownerId) === Number(auth.user.id) : false;
+        const isDirectClaimant = isDirectClaim && Number(targetItem.claimedByUserId) === Number(auth.user.id);
+        const isDirectFinderUser = isDirectFinder && Number(targetItem.finderUserId) === Number(auth.user.id);
+        if (!isTargetOwner && !isPairedOwner && !isDirectClaimant && !isDirectFinderUser) {
+          return send(403, { message: 'Hanya pemilik dan penemu yang berpasangan yang dapat mengakses kontak & chat koordinasi.' });
+        }
+
+        if (pairedReport) {
+          const myReport = isTargetOwner ? targetItem : pairedReport;
+          const partnerReport = isTargetOwner ? pairedReport : targetItem;
+          const partnerUser = db.users.find(u => Number(u.id) === Number(partnerReport.ownerId)) || null;
+          const pairKey = [Math.min(targetItem.id, pairedReport.id), Math.max(targetItem.id, pairedReport.id)].join('-');
+
+          if (req.method === 'GET' && !subAction) {
+            const messages = db.coordinationMessages
+              .filter(m => m.pairKey === pairKey)
+              .sort((a, b) => a.id - b.id);
+            return send(200, {
+              pairKey,
+              myKontak: myReport.kontak || '',
+              partner: {
+                name: partnerUser?.name || partnerReport.pelapor || 'Tim Kampus',
+                email: partnerUser?.email || '',
+                role: partnerReport.jenisLaporan === 'Hilang' ? 'Pemilik Barang' : 'Penemu Barang',
+                kontak: partnerReport.kontak || '',
+                reportName: partnerReport.nama,
+              },
+              messages,
+            });
+          }
+
+          if (req.method === 'PATCH' && subAction === 'contact') {
+            if (body.kontak !== undefined && body.kontak !== '' && !validStr(body.kontak, 1, 140)) {
+              return send(400, { message: 'Kontak koordinasi maksimal 140 karakter.' });
+            }
+            myReport.kontak = typeof body.kontak === 'string' ? body.kontak.trim() : '';
+            save();
+            return send(200, { message: 'Kontak koordinasi diperbarui.', myKontak: myReport.kontak });
+          }
+
+          if (req.method === 'POST' && subAction === 'messages') {
+            if (!validStr(body.text, 1, 400)) {
+              return send(400, { message: 'Pesan koordinasi harus berisi 1–400 karakter.' });
+            }
+            const msg = {
+              id: Math.max(0, ...db.coordinationMessages.map(m => Number(m.id) || 0)) + 1,
+              pairKey,
+              senderId: auth.user.id,
+              senderName: auth.user.name,
+              text: body.text.trim(),
+              createdAt: new Date().toISOString(),
+            };
+            db.coordinationMessages.push(msg);
+            save();
+            if (Number(partnerReport.ownerId) > 0) {
+              scheduleUserNotification(partnerReport.ownerId, {
+                title: `Pesan koordinasi dari ${auth.user.name}`,
+                body: msg.text,
+                data: { type: 'claim_update', barangId: Number(partnerReport.id) },
+              });
+            }
+            return send(201, { message: 'Pesan terkirim.', data: msg });
+          }
+        } else if (isDirectFinder) {
+          // Penemu langsung mengabari pemilik pada laporan Barang Hilang (tanpa buat laporan baru)
+          const pairKey = `direct-lost-${targetItem.id}-${targetItem.finderUserId}`;
+          const ownerUser = db.users.find(u => Number(u.id) === Number(targetItem.ownerId)) || null;
+          const finderUser = db.users.find(u => Number(u.id) === Number(targetItem.finderUserId)) || null;
+
+          if (req.method === 'GET' && !subAction) {
+            const messages = db.coordinationMessages
+              .filter(m => m.pairKey === pairKey)
+              .sort((a, b) => a.id - b.id);
+            return send(200, {
+              pairKey,
+              myKontak: isTargetOwner ? (targetItem.kontak || '') : (targetItem.finderKontak || ''),
+              partner: isTargetOwner
+                ? {
+                    name: finderUser?.name || targetItem.finderName || 'Penemu Barang',
+                    email: finderUser?.email || '',
+                    role: 'Penemu Barang',
+                    kontak: targetItem.finderKontak || '',
+                    reportName: targetItem.nama,
+                  }
+                : {
+                    name: ownerUser?.name || targetItem.pelapor || 'Pemilik Barang',
+                    email: ownerUser?.email || '',
+                    role: 'Pemilik Barang',
+                    kontak: targetItem.kontak || '',
+                    reportName: targetItem.nama,
+                  },
+              messages,
+            });
+          }
+
+          if (req.method === 'PATCH' && subAction === 'contact') {
+            if (body.kontak !== undefined && body.kontak !== '' && !validStr(body.kontak, 1, 140)) {
+              return send(400, { message: 'Kontak koordinasi maksimal 140 karakter.' });
+            }
+            const nextVal = typeof body.kontak === 'string' ? body.kontak.trim() : '';
+            if (isTargetOwner) targetItem.kontak = nextVal;
+            else targetItem.finderKontak = nextVal;
+            save();
+            return send(200, { message: 'Kontak koordinasi diperbarui.', myKontak: nextVal });
+          }
+
+          if (req.method === 'POST' && subAction === 'messages') {
+            if (!validStr(body.text, 1, 400)) {
+              return send(400, { message: 'Pesan koordinasi harus berisi 1–400 karakter.' });
+            }
+            const msg = {
+              id: Math.max(0, ...db.coordinationMessages.map(m => Number(m.id) || 0)) + 1,
+              pairKey,
+              senderId: auth.user.id,
+              senderName: auth.user.name,
+              text: body.text.trim(),
+              createdAt: new Date().toISOString(),
+            };
+            db.coordinationMessages.push(msg);
+            save();
+            const recipientId = isTargetOwner ? targetItem.finderUserId : targetItem.ownerId;
+            if (Number(recipientId) > 0) {
+              scheduleUserNotification(recipientId, {
+                title: `Pesan koordinasi dari ${auth.user.name}`,
+                body: msg.text,
+                data: { type: 'claim_update', barangId: Number(targetItem.id) },
+              });
+            }
+            return send(201, { message: 'Pesan terkirim.', data: msg });
+          }
+        } else {
+          // Klaim langsung tanpa laporan kehilangan
+          const pairKey = `direct-${targetItem.id}-${targetItem.claimedByUserId}`;
+          const finderUser = db.users.find(u => Number(u.id) === Number(targetItem.ownerId)) || null;
+          const claimantUser = db.users.find(u => Number(u.id) === Number(targetItem.claimedByUserId)) || null;
+
+          if (req.method === 'GET' && !subAction) {
+            const messages = db.coordinationMessages
+              .filter(m => m.pairKey === pairKey)
+              .sort((a, b) => a.id - b.id);
+            return send(200, {
+              pairKey,
+              myKontak: isTargetOwner ? (targetItem.kontak || '') : (targetItem.claimantKontak || ''),
+              partner: isTargetOwner
+                ? {
+                    name: claimantUser?.name || targetItem.claimedByName || 'Pemilik Barang',
+                    email: claimantUser?.email || '',
+                    role: 'Pemilik Barang',
+                    kontak: targetItem.claimantKontak || '',
+                    reportName: targetItem.nama,
+                  }
+                : {
+                    name: finderUser?.name || targetItem.pelapor || 'Penemu Barang',
+                    email: finderUser?.email || '',
+                    role: 'Penemu Barang',
+                    kontak: targetItem.kontak || '',
+                    reportName: targetItem.nama,
+                  },
+              messages,
+            });
+          }
+
+          if (req.method === 'PATCH' && subAction === 'contact') {
+            if (body.kontak !== undefined && body.kontak !== '' && !validStr(body.kontak, 1, 140)) {
+              return send(400, { message: 'Kontak koordinasi maksimal 140 karakter.' });
+            }
+            const nextVal = typeof body.kontak === 'string' ? body.kontak.trim() : '';
+            if (isTargetOwner) targetItem.kontak = nextVal;
+            else targetItem.claimantKontak = nextVal;
+            save();
+            return send(200, { message: 'Kontak koordinasi diperbarui.', myKontak: nextVal });
+          }
+
+          if (req.method === 'POST' && subAction === 'messages') {
+            if (!validStr(body.text, 1, 400)) {
+              return send(400, { message: 'Pesan koordinasi harus berisi 1–400 karakter.' });
+            }
+            const msg = {
+              id: Math.max(0, ...db.coordinationMessages.map(m => Number(m.id) || 0)) + 1,
+              pairKey,
+              senderId: auth.user.id,
+              senderName: auth.user.name,
+              text: body.text.trim(),
+              createdAt: new Date().toISOString(),
+            };
+            db.coordinationMessages.push(msg);
+            save();
+            const recipientId = isTargetOwner ? targetItem.claimedByUserId : targetItem.ownerId;
+            if (Number(recipientId) > 0) {
+              scheduleUserNotification(recipientId, {
+                title: `Pesan koordinasi dari ${auth.user.name}`,
+                body: msg.text,
+                data: { type: 'claim_update', barangId: Number(targetItem.id) },
+              });
+            }
+            return send(201, { message: 'Pesan terkirim.', data: msg });
+          }
+        }
+      }
+    }
+
+    const foundNotifyMatch = url.pathname.match(/^\/barang\/(\d+)\/found-notify$/);
+    if (foundNotifyMatch && req.method === 'POST') {
+      const lostId = Number(foundNotifyMatch[1]);
+      const lostReport = db.barang.find(x => x.id === lostId);
+      if (!lostReport || lostReport.jenisLaporan !== 'Hilang') {
+        return send(404, { message: 'Laporan barang hilang tidak ditemukan.' });
+      }
+      if (Number(lostReport.ownerId) === Number(auth.user.id)) {
+        return send(403, { message: 'Anda tidak dapat menandai laporan milik sendiri.' });
+      }
+      if (lostReport.status !== 'Belum Ditemukan' || lostReport.matchedReportId || lostReport.finderUserId) {
+        return send(409, { message: 'Laporan ini sudah ditangani atau sedang dalam proses pengambilan.' });
+      }
+      if (!validStr(body.note, 5, 400)) {
+        return send(400, { message: 'Tuliskan pesan singkat minimal 5 karakter (lokasi/kondisi barang).' });
+      }
+      const finderKontak = validStr(body.kontak, 1, 140) ? body.kontak.trim() : '';
+      const nowIso = new Date().toISOString();
+      lostReport.status = 'Menunggu Pengambilan';
+      lostReport.verificationStatus = 'Terverifikasi';
+      lostReport.matchedAt = nowIso;
+      lostReport.finderUserId = auth.user.id;
+      lostReport.finderName = auth.user.name;
+      lostReport.finderKontak = finderKontak;
+
+      const pairKey = `direct-lost-${lostReport.id}-${auth.user.id}`;
+      const firstMsg = {
+        id: Math.max(0, ...db.coordinationMessages.map(m => Number(m.id) || 0)) + 1,
+        pairKey,
+        senderId: auth.user.id,
+        senderName: auth.user.name,
+        text: body.note.trim(),
+        createdAt: nowIso,
+      };
+      db.coordinationMessages.push(firstMsg);
+      save();
+      scheduleUserNotification(lostReport.ownerId, {
+        title: `Barangmu ditemukan oleh ${auth.user.name}!`,
+        body: body.note.trim(),
+        data: { type: 'claim_update', barangId: Number(lostReport.id) },
+      });
+      return send(200, {
+        message: 'Kabar terkirim ke pemilik! Ruang kontak & chat koordinasi sudah dibuka.',
+        data: publicBarang(lostReport, auth.user.id),
+      });
+    }
+
     const match=url.pathname.match(/^\/barang\/(\d+)(?:\/(claim|verify|status|report))?$/);
     if(match){
       const itemId=Number(match[1]);
@@ -567,21 +1033,28 @@ function createApp({dataDir=path.join(__dirname,'data'),secret,pushSender=sendEx
       }
 
       if(req.method==='PATCH'&&action==='status'){
-        if(b.ownerId!==auth.user.id)return send(403,{message:'Hanya pemilik laporan kehilangan yang dapat mengonfirmasi pengembalian.'});
-        if(b.jenisLaporan!=='Hilang'||b.status!=='Menunggu Pengambilan'||b.verificationStatus!=='Terverifikasi'){
-          return send(400,{message:'Laporan kehilangan harus berhasil dipasangkan dan menunggu pengambilan sebelum diselesaikan.'});
+        const isLostOwner = Number(b.ownerId) === Number(auth.user.id) && b.jenisLaporan === 'Hilang';
+        const isDirectClaimant = b.jenisLaporan === 'Ditemukan' && Number(b.claimedByUserId) === Number(auth.user.id);
+        if(!isLostOwner && !isDirectClaimant)return send(403,{message:'Hanya pemilik barang yang dapat mengonfirmasi pengembalian.'});
+        if(b.status!=='Menunggu Pengambilan'||b.verificationStatus!=='Terverifikasi'){
+          return send(400,{message:'Laporan harus berhasil diverifikasi dan menunggu pengambilan sebelum diselesaikan.'});
         }
         const paired=b.matchedReportId?db.barang.find(item=>item.id===b.matchedReportId):null;
-        if(!paired||paired.matchedReportId!==b.id)return send(409,{message:'Laporan belum memiliki pasangan klaim yang valid. Selesaikan proses klaim terlebih dahulu.'});
+        if(b.matchedReportId && (!paired||paired.matchedReportId!==b.id))return send(409,{message:'Laporan belum memiliki pasangan klaim yang valid. Selesaikan proses klaim terlebih dahulu.'});
         b.status='Selesai Dikembalikan';
         b.returnedAt=new Date().toISOString();
-        paired.status='Selesai Dikembalikan';paired.returnedAt=b.returnedAt;
+        if(paired){
+          paired.status='Selesai Dikembalikan';paired.returnedAt=b.returnedAt;
+        }
         save();
-        scheduleUserNotification(paired.ownerId, {
-          title: 'Barang telah dikembalikan',
-          body: 'Pemilik laporan kehilangan telah mengonfirmasi bahwa barang ditemukan sudah diterima.',
-          data: { type: 'return_completed', barangId: Number(paired.id), relatedLostReportId: Number(b.id) },
-        });
+        const notifyTarget = isDirectClaimant ? b.ownerId : (paired ? paired.ownerId : b.finderUserId);
+        if (Number(notifyTarget) > 0) {
+          scheduleUserNotification(notifyTarget, {
+            title: 'Barang telah dikembalikan',
+            body: 'Pemilik barang telah mengonfirmasi bahwa barang sudah diterima.',
+            data: { type: 'return_completed', barangId: Number(paired ? paired.id : b.id) },
+          });
+        }
         return send(200,{data:publicBarang(b,auth.user.id),pairedItem:paired?publicBarang(paired,auth.user.id):null});
       }
 
@@ -609,6 +1082,9 @@ function createApp({dataDir=path.join(__dirname,'data'),secret,pushSender=sendEx
         b.image=validStr(body.image,1,1000)?body.image:'';
         b.latitude=latitude;b.longitude=longitude;b.accuracy=accuracy;
         b.alamat=validStr(body.alamat,1,300)?body.alamat.trim():'';
+        if(body.kontak!==undefined){
+          b.kontak=validStr(body.kontak,1,140)?body.kontak.trim():'';
+        }
         b.editedAt=new Date().toISOString();
         save();
         return send(200,{data:publicBarang(b,auth.user.id)});
@@ -619,6 +1095,7 @@ function createApp({dataDir=path.join(__dirname,'data'),secret,pushSender=sendEx
         if(b.matchedReportId||b.status==='Selesai Dikembalikan')return send(409,{message:'Laporan yang sudah dipasangkan atau selesai tidak dapat dihapus.'});
         const index=db.barang.findIndex(item=>item.id===b.id);
         db.barang.splice(index,1);
+        db.manualClaims = db.manualClaims.filter(c => Number(c.foundReportId) !== b.id && Number(c.lostReportId) !== b.id);
         if(typeof b.image==='string'&&b.image.includes('/uploads/')){
           const fileName=path.basename(b.image.split('?')[0]);
           const filePath=path.join(uploadsDir,fileName);

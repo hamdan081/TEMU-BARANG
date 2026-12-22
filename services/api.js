@@ -24,11 +24,14 @@ export function getAutoDetectedHost() {
 }
 
 export function resolveDefaultApiUrl() {
+  const envUrl = (process.env.EXPO_PUBLIC_API_BASE_URL || '').trim().replace(/\/$/, '');
+  const appEnv = String(process.env.EXPO_PUBLIC_APP_ENV || '').trim().toLowerCase();
+  const isProd = appEnv === 'production' || (typeof __DEV__ !== 'undefined' && !__DEV__);
+  if (isProd && envUrl) return envUrl;
   const autoHost = getAutoDetectedHost();
   if (autoHost) return 'http://' + autoHost + ':4000';
-  const envUrl = (process.env.EXPO_PUBLIC_API_BASE_URL || '').replace(/\/$/, '');
   if (envUrl) return envUrl;
-  return 'http://localhost:4000';
+  return isProd ? '' : 'http://localhost:4000';
 }
 
 export let API_BASE_URL = resolveDefaultApiUrl();
@@ -325,22 +328,39 @@ export const sendPushTestNotification = () => request('/push/test', {
 // Week 4 & Week 5 Task 02: respons dipetakan ke DTO Barang dan dilindungi Bearer token.
 export const fetchBarang = async ({ signal } = {}) => {
   const response = await authenticatedFetch('/barang', { signal });
-  if (!Array.isArray(response.data)) throw new ApiError('Format data API tidak sesuai.');
+  if (!response || !Array.isArray(response.data)) {
+    throw new ApiError('Data belum dapat ditampilkan. Coba muat ulang.', 200, {
+      type: 'INVALID_RESPONSE',
+      isRetryable: true,
+    });
+  }
   return response.data.map(mapBarang);
 };
+function ensureValidPayload(condition) {
+  if (!condition) {
+    throw new ApiError('Data belum dapat ditampilkan. Coba muat ulang.', 200, {
+      type: 'INVALID_RESPONSE',
+      isRetryable: true,
+    });
+  }
+}
+
 // Week 9: POST /barang menyimpan laporan barang hilang atau barang temuan.
 export const createBarang=async form=>{
  const response=await request('/barang',{method:'POST',authenticated:true,body:form});
+ ensureValidPayload(response && response.data && typeof response.data === 'object');
  return mapBarang(response.data);
 };
 // Klaim barang temuan diverifikasi memakai ciri rahasia dari laporan kehilangan milik pengguna.
 export const claimFoundBarang=async(foundId,lostReportId,jawaban)=>{
  const response=await request(`/barang/${foundId}/claim`,{method:'POST',authenticated:true,body:{lostReportId,jawaban}});
+ ensureValidPayload(response && response.foundItem && response.lostItem);
  return {foundItem:mapBarang(response.foundItem),lostItem:mapBarang(response.lostItem),message:response.message};
 };
 // Week 9: PATCH memperbarui laporan milik pengguna sebelum laporan dipasangkan/selesai.
 export const updateBarang=async(id,form)=>{
  const response=await request(`/barang/${id}`,{method:'PATCH',authenticated:true,body:form});
+ ensureValidPayload(response && response.data && typeof response.data === 'object');
  return mapBarang(response.data);
 };
 export const deleteBarang=async id=>request(`/barang/${id}`,{method:'DELETE',authenticated:true});
@@ -348,8 +368,62 @@ export const reportBarang=async(id,reason,description='')=>request(`/barang/${id
 // Week 9: PATCH menyelesaikan pengembalian pada laporan kehilangan dan pasangan barang temuannya.
 export const markReturned=async id=>{
  const response=await request(`/barang/${id}/status`,{method:'PATCH',authenticated:true,body:{status:'Selesai Dikembalikan'}});
+ ensureValidPayload(response && response.data && typeof response.data === 'object');
  return mapBarang(response.data);
 };
+
+// Verifikasi Bukti Manual oleh Penemu (cadangan ketika pemilik lupa ciri rahasia otomatis)
+export const fetchManualClaims = async foundId => {
+  const response = await authenticatedFetch(`/barang/${foundId}/manual-claims`);
+  return Array.isArray(response?.data) ? response.data : [];
+};
+export const submitManualClaim = (foundId, { lostReportId, proofMessage, kontak = '' }) =>
+  request(`/barang/${foundId}/manual-claim`, {
+    method: 'POST',
+    authenticated: true,
+    body: { lostReportId, proofMessage, kontak },
+  });
+export const respondManualClaim = async (foundId, claimId, { decision, note = '' }) => {
+  const response = await request(`/barang/${foundId}/manual-claim/${claimId}/respond`, {
+    method: 'POST',
+    authenticated: true,
+    body: { decision, note },
+  });
+  return {
+    ...response,
+    foundItem: response?.foundItem ? mapBarang(response.foundItem) : null,
+    lostItem: response?.lostItem ? mapBarang(response.lostItem) : null,
+  };
+};
+
+// Kabari langsung pemilik laporan Barang Hilang tanpa membuat laporan temuan baru
+export const notifyFoundLostBarang = async (lostId, { note, kontak = '' }) => {
+  const response = await request(`/barang/${lostId}/found-notify`, {
+    method: 'POST',
+    authenticated: true,
+    body: { note, kontak },
+  });
+  return {
+    ...response,
+    data: response?.data ? mapBarang(response.data) : null,
+  };
+};
+
+// Kontak & Ruang Chat Koordinasi Serah Terima (khusus 2 pengguna yang sudah terverifikasi berpasangan)
+export const fetchCoordination = barangId =>
+  authenticatedFetch(`/barang/${barangId}/coordination`);
+export const sendCoordinationMessage = (barangId, text) =>
+  request(`/barang/${barangId}/coordination/messages`, {
+    method: 'POST',
+    authenticated: true,
+    body: { text },
+  });
+export const updateCoordinationContact = (barangId, kontak) =>
+  request(`/barang/${barangId}/coordination/contact`, {
+    method: 'PATCH',
+    authenticated: true,
+    body: { kontak },
+  });
 
 export function resolveImageUrl(image){
   if(!image||typeof image!=='string')return '';
@@ -401,7 +475,7 @@ export async function uploadPhoto(imageUri, imageBase64){
           isRetryable: true,
         });
       }
-      console.warn('Base64 upload gagal, mencoba multipart:', e.message);
+      if (typeof __DEV__ !== 'undefined' && __DEV__) console.warn('Base64 upload gagal, mencoba multipart:', e.message);
     } finally {
       clearTimeout(timer);
     }

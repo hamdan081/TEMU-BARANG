@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import MapView, { Callout, Circle, Marker } from './MapAdapter';
+import MapView, { Callout, Circle, Marker } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -340,6 +340,7 @@ export default function LocationScreen({ items = [], focusItem = null, onSelectI
       setRgCacheStats(getReverseGeocodeCacheStats());
       setCurrentLocation(result);
       moveCameraTo(result, { zoom: 16, delta: 0.012 });
+      if (result.geocodingWarning) setLocationError(result.geocodingWarning);
       return result;
     } catch (error) {
       if (isMountedRef.current) {
@@ -1717,7 +1718,7 @@ const styles = StyleSheet.create({
   mapLoadingText: { color: '#475569', fontSize: 11, fontWeight: '700', marginTop: 8 },
 
   // Map HUD
-  mapHud: { position: 'absolute', top: 10, right: 54, zIndex: 5 },
+  mapHud: { position: 'absolute', top: 10, left: 10, zIndex: 5 },
   hudBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(15, 23, 42, 0.78)', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
   hudText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
 

@@ -1,6 +1,6 @@
 # TemuBarang — Aplikasi Pelaporan Barang Hilang dan Temuan
 
-TemuBarang membantu mahasiswa melaporkan barang hilang, melaporkan barang yang ditemukan, melihat lokasi laporan, mengajukan klaim kepemilikan, dan memantau proses pengembalian. Project menggunakan React Native + Expo dan backend REST API Node.js. Materi resmi yang dipetakan adalah Week 1–7, Week 9, Week 10, Week 11, dan Week 12.
+TemuBarang membantu mahasiswa melaporkan barang hilang, melaporkan barang yang ditemukan, melihat lokasi laporan, mengajukan klaim kepemilikan, dan memantau proses pengembalian. Project menggunakan React Native + Expo dan backend REST API Node.js. Materi resmi yang dipetakan adalah Week 1–7 dan Week 9–14 (termasuk Sprint 12 Production Readiness & Release Engineering).
 
 ## Menjalankan aplikasi
 
@@ -58,6 +58,20 @@ Navigasi utama diringkas menjadi lima menu: **Beranda, Daftar, Lapor, Peta, dan 
 - **Error Handling**: operasi memakai `async/await`, `try/catch`, pesan kesalahan, dan `Alert`.
 - **Refresh**: tombol muat ulang dan pull-to-refresh mengambil ulang data dari backend.
 
+## Penerapan Production Readiness & Release Engineering Week 14 (Sprint 12)
+
+- **Responsive UI & Safe Area:** Beralih ke `SafeAreaProvider` dan `SafeAreaView` (`react-native-safe-area-context`), `supportsTablet: true`, konsistensi layout portrait/landscape, serta 4 UI states (loading, empty, success, error).
+- **Error Handling & Stability:** Klasifikasi 4 skenario error (`Network Timeout`, `API Failure`, `Invalid Response`, `Unexpected State`) di `utils/releaseConfig.mjs` dan `services/api.js`, `components/AppErrorBoundary.js` untuk menangkap crash tak terduga dengan tombol pemulihan, serta panel **Demo Error Handling & Recovery (Week 14)** di Pengaturan Aplikasi.
+- **Environment Separation & Security Audit:** Pemisahan konfigurasi `development` vs `production` di `.env.example`, `app.config.js`, dan `eas.json`; proteksi `console.log`/`console.warn` dengan `__DEV__`; redaksi token/JWT pada log; serta audit keamanan 6 kriteria di panel **Production Readiness & Release Check (Week 14)**.
+- **EAS Build & App Identity:** Konfigurasi `eas.json` (`development`, `preview`, `production-apk`, `production`), Application ID (`com.temubarang.app`), `version` (`1.0.0`), Android `versionCode` (`1`), iOS `buildNumber` (`1`), icon, dan splash screen.
+- **Final QA & Demo:** Unit test `npm run test:week14`, panduan EAS Build, template bukti QA, dan panduan 6 agenda Final Demo di `docs/week14/`.
+
+## Penerapan Performance Optimization & Memory Management Week 13 (Sprint 11)
+
+- **Monitor Performance:** React `<Profiler>` (`AppMainContent`), `createPerformanceTracker`, dan panel **Performance & Memory Monitor (Week 13)** di Pengaturan Aplikasi.
+- **Optimize Rendering:** `React.memo`, `useCallback`, `useMemo`, tuning `FlatList` + pagination bertahap, serta caching `expo-image`.
+- **Prevent Memory Leak:** Cleanup listener (`NetInfo`, `Notifications`, `Accelerometer`, `AppState`, `Location`), timer & `AbortController`, serta bounded `Set` (`addBoundedItem`). Detail di `docs/week13/README.md`.
+
 ## Penerapan State Management & App Lifecycle Week 12
 
 - **Task 1 — Global State:** `AuthContext` membagikan data akun dan nama tampilan ke Header/Beranda, Profil, dan Pengaturan.
@@ -110,6 +124,9 @@ npm run test:week7
 npm run test:week9
 npm run test:week10
 npm run test:week11
+npm run test:week12
+npm run test:week13
+npm run test:week14
 npm run test:api
 ```
 
@@ -127,6 +144,8 @@ Redesign UI menggunakan gaya **Modern Premium / Balanced** dengan design tokens 
 - `docs/week10/` — GPS, Map, Reverse Geocoding, Geofencing, dan kolaborasi.
 - `docs/week11/` — Push Notification: Register Device, Send Push Notification, dan Handle Notification Response.
 - `docs/week12/` — State Management: Global State, Persistence, dan App Lifecycle.
+- `docs/week13/` — Performance Optimization & Memory Management (Sprint 11).
+- `docs/week14/` — Production Readiness & Release Engineering: Release Checklist, QA Validation Report, dan Final Demo Guide (Sprint 12).
 - `docs/improvement-audit.md` — ringkasan perubahan, batasan, dan checklist uji perangkat.
 
 Backend membuat `server/data/` saat dijalankan. Folder data, `.env`, `node_modules`, token, dan credential tidak boleh di-commit.

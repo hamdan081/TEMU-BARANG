@@ -12,6 +12,8 @@
 - [Week 10 — Location-Based Services](./week10/README.md)
 - [Week 11 — Push Notification](./week11/README.md)
 - [Week 12 — State Management & App Lifecycle](./week12/README.md)
+- [Week 13 — Performance Optimization & Memory Management](./week13/README.md)
+- [Week 14 — Production Readiness & Release Engineering](./week14/README.md)
 - [Improvement Audit](./improvement-audit.md)
 
-Materi resmi yang tersedia adalah Week 1–7, Week 9, Week 10, Week 11, dan Week 12; dosen tidak memberikan modul Week 8.
+Materi resmi yang tersedia adalah Week 1–7 dan Week 9–14; dosen tidak memberikan modul Week 8.

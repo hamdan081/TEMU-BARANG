@@ -1,21 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
-import { getAppStateTransition, normalizeAppState } from '../utils/appLifecycle.mjs';
+import { getAppStateTransition } from '../utils/appLifecycle.mjs';
 
 /**
  * Week 12 Task 03 — App Lifecycle.
- * Subscribe ke AppState, simpan status pada React state, tangani transisi
- * active ⇄ inactive/background, lalu remove listener saat unmount.
- *
- * `terminated` tidak didengarkan di sini: ketika proses dihentikan, listener ikut berhenti.
+ * Subscribe ke AppState, tangani transisi status, lalu remove listener saat unmount.
  */
 export default function useAppLifecycle({ onChange, onForeground, onBackground } = {}) {
-  const initialState = normalizeAppState(AppState.currentState || 'active');
-  const [lifecycle, setLifecycle] = useState({
-    appState: initialState,
-    previousAppState: null,
-    lastChangedAt: null,
-  });
+  const initialState = AppState.currentState || 'active';
+  const [appState, setAppState] = useState(initialState);
   const stateRef = useRef(initialState);
   const callbacksRef = useRef({ onChange, onForeground, onBackground });
 
@@ -31,7 +24,7 @@ export default function useAppLifecycle({ onChange, onForeground, onBackground }
       if (!transition.changed) return;
 
       stateRef.current = nextState;
-      setLifecycle({ appState: nextState, previousAppState: previousState, lastChangedAt: Date.now() });
+      setAppState(nextState);
       callbacksRef.current.onChange?.(nextState, previousState);
 
       if (transition.enteredForeground) {
@@ -42,12 +35,11 @@ export default function useAppLifecycle({ onChange, onForeground, onBackground }
       }
     });
 
-    // Cleanup wajib: cegah listener ganda ketika komponen dilepas atau di-remount.
     return () => subscription?.remove?.();
   }, []);
 
   return {
-    ...lifecycle,
-    isActive: lifecycle.appState === 'active',
+    appState,
+    isActive: appState === 'active',
   };
 }

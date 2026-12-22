@@ -32,3 +32,13 @@ Thumbs.db
 
 expo-env.d.ts
 # @end expo-cli
+
+# Signing keys & local build binaries (Week 14 security)
+*.jks
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+*.apk
+*.aab
+*.ipa

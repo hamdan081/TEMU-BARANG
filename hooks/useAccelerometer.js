@@ -57,7 +57,9 @@ export default function useAccelerometer(){
     const now = Date.now();
     if (now - lastLogAt.current >= 1000) {
      lastLogAt.current = now;
-     console.log(`[Week 7 / Accelerometer] X=${(x*GRAVITY_MS2).toFixed(2)} Y=${(y*GRAVITY_MS2).toFixed(2)} Z=${(z*GRAVITY_MS2).toFixed(2)} m/s²`);
+     if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.log(`[Week 7 / Accelerometer] X=${(x*GRAVITY_MS2).toFixed(2)} Y=${(y*GRAVITY_MS2).toFixed(2)} Z=${(z*GRAVITY_MS2).toFixed(2)} m/s²`);
+     }
     }
    });
   } catch (e) {
